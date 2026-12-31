@@ -2,11 +2,12 @@
 
 A Bitcoin light client core that verifies the whole proof-of-work history in about 12 KB of state.
 
-`headers-core` is a `no_std` Rust crate with no allocations and no `unsafe`, designed for the ESP32
-(520 KB of RAM). It processes headers as a stream: a `headers` message is 162 KB long, but it is never
+`headers-core` is a Rust crate designed for the ESP32 (520 KB of RAM). Without its `std` feature it
+is `no_std` and never allocates. It uses no `unsafe`. It processes headers as a stream: a `headers` message is 162 KB long, but it is never
 held in memory.
 
-**Status:** the core and the P2P layer work on a desktop. The ESP32 firmware is not written yet.
+**Status:** works on the live network from a desktop. The [ESP32 firmware](firmware/README.md)
+verified the whole chain in Espressif's emulator; it has not been measured on a real board yet.
 
 ## Try it on the live network
 
@@ -33,8 +34,9 @@ API or other server. `--state FILE` saves the state and continues from it next t
 
 ## Use it as a library
 
-`Syncer` holds the chain and `Peer` speaks the P2P protocol. Neither does any I/O, so they work with
-any TCP stack:
+With the standard library, which includes ESP-IDF, use `Connection` as the `sync` example does.
+Elsewhere, `Syncer` holds the chain and `Peer` speaks the P2P protocol. Neither does any I/O, so they
+work with any TCP stack:
 
 ```rust
 use headers_core::*;

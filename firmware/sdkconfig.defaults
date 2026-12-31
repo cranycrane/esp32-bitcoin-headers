@@ -1,0 +1,24 @@
+# The main thread only looks after Wi-Fi; the client has a stack of its own.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=4096
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+
+# Report a stack overflow at once instead of corrupting other memory.
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# The default is 160 MHz.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# TCP throughput is at most one window per round trip. The default of 4 segments
+# would limit a node 50 ms away to 0.9 Mbit/s. This is 16 segments of 1440 bytes.
+CONFIG_LWIP_TCP_WND_DEFAULT=23040
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=18
+
+# Use more than one address from each DNS seed.
+CONFIG_LWIP_DNS_MAX_HOST_IP=4
+
+# The name you will see in your router.
+CONFIG_LWIP_LOCAL_HOSTNAME="esp32-headers"
