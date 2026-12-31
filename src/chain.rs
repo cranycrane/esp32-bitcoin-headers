@@ -5,35 +5,37 @@ use crate::{
     u256::U256,
 };
 
-/// Kolik časů vstupuje do mediánu.
+/// Number of timestamps in the median.
 pub(crate) const MEDIAN_SPAN: usize = 11;
-/// O kolik sekund smí hlavička předběhnout naše hodiny.
+/// How many seconds a header may be ahead of our clock.
 const MAX_FUTURE: u64 = 2 * 60 * 60;
+/// Most hashes [`Chain::locator`] ever writes.
+pub const LOCATOR_MAX: usize = 18;
 
-/// Důvěryhodný výchozí bod. Výška musí být dělitelná 2016.
+/// Trusted starting point. The height must be a multiple of 2016.
 #[derive(Clone, Copy, Debug)]
 pub struct Checkpoint {
     pub height: u32,
     pub hash: BlockHash,
     pub time: u32,
     pub bits: u32,
-    /// Součet práce včetně tohoto bloku.
+    /// Total work up to and including this block.
     pub chain_work: U256,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HeaderError {
-    /// Hlavička nenavazuje na špičku.
+    /// The header does not extend the tip.
     NotConnected,
-    /// Pole `bits` neodpovídá očekávané obtížnosti.
+    /// The `bits` field differs from the expected difficulty.
     WrongDifficulty,
-    /// Hash je větší než cíl.
+    /// The hash is above the target.
     ProofOfWork,
-    /// Čas není větší než medián předchozích 11 bloků.
+    /// The time is not above the median of the previous 11 blocks.
     TimeTooOld,
-    /// Čas je víc než 2 hodiny v budoucnosti.
+    /// The time is more than 2 hours in the future.
     TimeTooNew,
-    /// Zastaralá verze bloku.
+    /// Outdated block version.
     Version,
 }
 
@@ -48,34 +50,34 @@ impl Recent {
     pub const EMPTY: Recent = Recent { hash: BlockHash::ZERO, time: 0, bits: 0 };
 }
 
-/// Stav jednoho řetězce a posledních `N` hlaviček v kruhovém bufferu.
+/// State of one chain, with its last `N` headers in a ring buffer.
 #[derive(Clone)]
 pub struct Chain<const N: usize = 144> {
     pub(crate) height: u32,
-    /// Výška výchozího bodu; pod ni nic neznáme.
+    /// Height of the starting point; nothing below it is known.
     pub(crate) base_height: u32,
     pub(crate) chain_work: U256,
     pub(crate) target: U256,
     pub(crate) work_per_block: U256,
-    /// Čas prvního bloku aktuálního a předchozího období.
+    /// Time of the first block of the current and the previous epoch.
     pub(crate) epoch_start: [u32; 2],
-    /// Index špičky v `ring`.
+    /// Index of the tip in `ring`.
     pub(crate) head: usize,
     pub(crate) len: usize,
     pub(crate) ring: [Recent; N],
 }
 
 impl<const N: usize> Chain<N> {
-    /// Medián potřebuje 11 hlaviček a vrácení zvládá jen jednu hranici období.
+    /// The median needs 11 headers, and rewinding can cross only one epoch boundary.
     const SIZE_OK: () = assert!(N > MEDIAN_SPAN && N <= RETARGET_INTERVAL as usize);
 
-    /// `const`, aby šel stav založit rovnou ve `static` a nekopíroval se přes zásobník.
+    /// `const`, so the state can live in a `static` without passing through the stack.
     pub const fn new(cp: &Checkpoint) -> Self {
         let () = Self::SIZE_OK;
         assert!(cp.height % RETARGET_INTERVAL == 0);
         let target = match U256::from_compact(cp.bits) {
             Some(t) => t,
-            None => panic!("neplatné bits v checkpointu"),
+            None => panic!("invalid bits in checkpoint"),
         };
         let mut ring = [Recent::EMPTY; N];
         ring[0] = Recent { hash: cp.hash, time: cp.time, bits: cp.bits };
@@ -108,22 +110,22 @@ impl<const N: usize> Chain<N> {
         &self.chain_work
     }
 
-    /// Hlavička `depth` bloků pod špičkou; platí jen pro `depth < len`.
+    /// Header `depth` blocks below the tip; valid only for `depth < len`.
     pub(crate) fn recent(&self, depth: usize) -> &Recent {
         debug_assert!(depth < self.len);
         let i = if depth <= self.head { self.head - depth } else { self.head + N - depth };
         &self.ring[i]
     }
 
-    /// Jak hluboko pod špičkou leží daný hash.
+    /// How far below the tip the given hash is.
     pub(crate) fn depth_of(&self, hash: &BlockHash) -> Option<usize> {
         (0..self.len).find(|&d| self.recent(d).hash == *hash)
     }
 
-    /// Ověří hlavičku a posune na ni špičku. Při chybě se stav nezmění.
+    /// Verifies a header and makes it the new tip. On error the state is unchanged.
     ///
-    /// `hash` je SHA256d hlavičky. `now` je unixový čas; s `None` se kontrola
-    /// budoucnosti přeskočí (než deska dostane čas z NTP).
+    /// `hash` is the header's SHA256d. `now` is Unix time; `None` skips the
+    /// check against the future (until the board gets its time from NTP).
     pub fn append(
         &mut self,
         header: Header<'_>,
@@ -163,7 +165,7 @@ impl<const N: usize> Chain<N> {
             return Err(HeaderError::Version);
         }
 
-        // Odtud už nic neselže.
+        // Nothing can fail from here on.
         if bits != tip.bits {
             self.target = target;
             self.work_per_block = U256::work_from_target(&target);
@@ -179,9 +181,12 @@ impl<const N: usize> Chain<N> {
         Ok(())
     }
 
-    /// Obtížnost dalšího období. Měří se jen 2015 intervalů místo 2016,
-    /// což je stará chyba Bitcoinu, která je součástí pravidel.
+    /// Difficulty of the next epoch. It spans only 2015 intervals instead of 2016,
+    /// an old Bitcoin bug that is now part of the rules.
     fn next_bits(&self, params: &Params) -> u32 {
+        if params.no_retargeting {
+            return self.recent(0).bits;
+        }
         let span = params.target_timespan;
         let actual = (self.tip_time() as i64 - self.epoch_start[0] as i64)
             .clamp(span as i64 / 4, span as i64 * 4) as u32;
@@ -191,8 +196,8 @@ impl<const N: usize> Chain<N> {
         }
     }
 
-    /// Medián časů posledních 11 bloků. `None` těsně za checkpointem,
-    /// kde starší časy neznáme a medián by mohl odmítnout platný blok.
+    /// Median time of the last 11 blocks. `None` right after a checkpoint, where
+    /// older times are unknown and the median could reject a valid block.
     fn median_time(&self) -> Option<u32> {
         let n = self.len.min(MEDIAN_SPAN);
         if n < MEDIAN_SPAN && self.base_height != 0 {
@@ -206,7 +211,7 @@ impl<const N: usize> Chain<N> {
         Some(t[n / 2])
     }
 
-    /// Zkopíruje stav na místě, bez dočasné kopie na zásobníku.
+    /// Copies the state in place, without a temporary on the stack.
     pub(crate) fn copy_from(&mut self, other: &Self) {
         self.height = other.height;
         self.base_height = other.base_height;
@@ -219,7 +224,7 @@ impl<const N: usize> Chain<N> {
         self.ring.copy_from_slice(&other.ring);
     }
 
-    /// Lze se vrátit o `depth` bloků a dál všechno ověřovat?
+    /// Can we go back `depth` blocks and still verify everything after that?
     pub(crate) fn can_rewind(&self, depth: usize) -> bool {
         if depth >= self.len {
             return false;
@@ -228,7 +233,7 @@ impl<const N: usize> Chain<N> {
         self.len - depth >= MEDIAN_SPAN || oldest == self.base_height
     }
 
-    /// Zahodí posledních `depth` bloků. Volající předem ověří `can_rewind`.
+    /// Drops the last `depth` blocks. The caller checks `can_rewind` first.
     pub(crate) fn rewind(&mut self, depth: usize) {
         for _ in 0..depth {
             let old_bits = self.recent(0).bits;
@@ -241,7 +246,7 @@ impl<const N: usize> Chain<N> {
             self.len -= 1;
             let bits = self.recent(0).bits;
             if bits != old_bits {
-                // Tyhle bits už jednou prošly kontrolou, takže jsou platné.
+                // These bits have been checked before, so they are valid.
                 if let Some(t) = U256::from_compact(bits) {
                     self.target = t;
                     self.work_per_block = U256::work_from_target(&t);
@@ -250,8 +255,8 @@ impl<const N: usize> Chain<N> {
         }
     }
 
-    /// Hashe pro `getheaders`: nejdřív 10 posledních, pak s dvojnásobným krokem.
-    /// Vrací počet zapsaných; 18 míst stačí pro každé povolené `N` do 2016.
+    /// Hashes for `getheaders`: the last 10 first, then with doubling steps.
+    /// Returns how many were written; [`LOCATOR_MAX`] is enough for every allowed `N`.
     pub fn locator(&self, out: &mut [BlockHash]) -> usize {
         let (mut depth, mut step, mut n) = (0, 1, 0);
         while n < out.len() {

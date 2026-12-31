@@ -1,11 +1,13 @@
-//! Větve na umělé síti s velmi nízkou obtížností, kde jde bloky vytěžit přímo v testu.
+//! Forks on an artificial network, easy enough to mine blocks inside the test.
 mod common;
 use common::*;
 use headers_core::*;
 
 static EASY: Params = Params {
+    magic: [0; 4],
     pow_limit_bits: 0x1f7f_ffff,
     target_timespan: 14 * 24 * 60 * 60,
+    no_retargeting: false,
     min_version_heights: [0; 3],
 };
 const START: Checkpoint = Checkpoint {
@@ -16,7 +18,7 @@ const START: Checkpoint = Checkpoint {
     chain_work: U256::ZERO,
 };
 
-/// Vytěží `n` bloků; `salt` odlišuje větve, `step` je rozestup v sekundách.
+/// Mines `n` blocks; `salt` tells branches apart, `step` is the spacing in seconds.
 fn mine(prev: BlockHash, time: u32, bits: u32, salt: u8, step: u32, n: usize) -> Vec<[u8; 80]> {
     let (mut prev, mut time) = (prev, time);
     let target = U256::from_compact(bits).unwrap();
@@ -64,23 +66,23 @@ fn reorg_and_back() {
     send(&mut s, &trunk, 1460, None).unwrap();
     send(&mut s, &a[..3], 1460, None).unwrap();
 
-    // Stejná práce nestačí, platí první viděná větev.
+    // Equal work is not enough: the first branch seen wins.
     let r = send(&mut s, &b[..3], 1460, None).unwrap();
     assert_eq!((r.added, r.reorg), (3, None));
     assert_eq!(s.chain().tip(), hash(&a[2]));
 
-    // Větev pokračuje v další zprávě a předežene aktivní řetězec.
+    // The branch continues in the next message and overtakes the active chain.
     let r = send(&mut s, &b[3..5], 1460, None).unwrap();
     assert_eq!(r.reorg, Some(Reorg { fork_height: 50, old_tip: hash(&a[2]) }));
     assert_eq!((s.chain().height(), s.chain().tip()), (55, hash(&b[4])));
 
-    // A zase zpátky, tentokrát i s hlavičkami, které už známe.
+    // And back again, this time including headers we already know.
     let r = send(&mut s, &a, 1460, None).unwrap();
     assert_eq!(r.reorg, Some(Reorg { fork_height: 50, old_tip: hash(&b[4]) }));
     assert_eq!((r.received, r.added), (10, 7));
     assert_eq!((s.chain().height(), s.chain().tip()), (60, hash(&a[9])));
 
-    // Výsledek je stejný, jako kdyby druhá větev nikdy nebyla.
+    // The result is the same as if the other branch had never existed.
     let mut clean = new::<144>();
     send(&mut clean, &trunk, 1460, None).unwrap();
     send(&mut clean, &a, 1460, None).unwrap();
@@ -91,13 +93,13 @@ fn reorg_and_back() {
     assert_eq!(x, y);
 }
 
-/// Reorganizace přes změnu obtížnosti. Větve mají jiné časy, takže i jinou obtížnost.
+/// Reorg across a difficulty change. The branches differ in time, so also in difficulty.
 #[test]
 fn reorg_across_retarget() {
     let trunk = easy(START.hash, START.time, 0, 2010);
     let (p, t) = end(&trunk);
-    let mut a = easy(p, t, 1, 5); // do výšky 2015
-    let mut b = mine(p, t, START.bits, 2, 300, 5); // rychlejší bloky, vyšší obtížnost
+    let mut a = easy(p, t, 1, 5); // up to height 2015
+    let mut b = mine(p, t, START.bits, 2, 300, 5); // faster blocks, higher difficulty
 
     let next = |last: u32| {
         let span = EASY.target_timespan;
@@ -127,7 +129,7 @@ fn reorg_across_retarget() {
     send(&mut clean, &b, 1460, None).unwrap();
     assert_eq!(s.chain().chain_work(), clean.chain().chain_work());
 
-    // Špatná obtížnost hned za hranicí období neprojde.
+    // Wrong difficulty right after the epoch boundary is rejected.
     let wrong = mine(pa, ta, START.bits, 9, 600, 1);
     let mut s = new::<144>();
     for part in trunk.chunks(2000) {
@@ -137,7 +139,7 @@ fn reorg_across_retarget() {
     assert_eq!(send(&mut s, &wrong, 1460, None), Err(SyncError::Header(HeaderError::WrongDifficulty)));
 }
 
-/// Hloubka větve je omezená: po návratu musí zbýt 11 hlaviček na medián.
+/// Fork depth is limited: 11 headers must remain for the median.
 #[test]
 fn fork_depth_limit() {
     let trunk = easy(START.hash, START.time, 0, 100);
@@ -159,7 +161,7 @@ fn fork_depth_limit() {
 fn time_and_version_rules() {
     let trunk = easy(START.hash, START.time, 0, 30);
     let (p, _) = end(&trunk);
-    let median = Header(&trunk[24]).time(); // prostřední z bloků 20..=30
+    let median = Header(&trunk[24]).time(); // middle of blocks 20..=30
     for (time, ok) in [(median, false), (median + 1, true)] {
         let mut s = new::<144>();
         send(&mut s, &trunk, 1460, None).unwrap();
@@ -194,7 +196,7 @@ fn locator_shape() {
     assert_eq!(heights, [100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 89, 85, 77, 61, 29, 0]);
 }
 
-/// Náhodné pořadí a dávky dvou větví musí vždy skončit na té s větší prací.
+/// Two branches in random order and batches must always end on the one with more work.
 #[test]
 fn random_delivery() {
     let trunk = easy(START.hash, START.time, 0, 40);
@@ -216,7 +218,7 @@ fn random_delivery() {
             let from = rand(br.len());
             let to = from + 1 + rand(br.len() - from);
             let _ = send(&mut s, &br[from..to], 1 + rand(200), None);
-            assert!(*s.chain().chain_work() >= best, "práce nesmí klesnout");
+            assert!(*s.chain().chain_work() >= best, "work must never decrease");
             best = *s.chain().chain_work();
         }
         send(&mut s, &a, 1460, None).unwrap();

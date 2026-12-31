@@ -1,17 +1,24 @@
 [package]
 name = "headers-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Proudové ověřování bitcoinových hlaviček v konstantní paměti (no_std, bez alokací)"
+description = "Streaming Bitcoin header verification in constant memory (no_std, no allocations)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/cranycrane/esp32-bitcoin-headers"
 publish = false
 
 [features]
-default = ["soft-sha"]
-# Softwarové SHA-256. Vypni, pokud dodáš vlastní Sha256d nad hardwarem ESP32.
+default = ["soft-sha", "p2p"]
+# Software SHA-256 for headers. Turn it off if you implement Sha256d on ESP32 hardware.
 soft-sha = ["dep:sha2"]
+# Bitcoin P2P protocol. Uses software SHA-256 for message checksums.
+p2p = ["dep:sha2"]
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false, optional = true }
+
+[dev-dependencies]
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3
@@ -22,7 +29,23 @@ codegen-units = 1
 name = "verify_file"
 required-features = ["soft-sha"]
 
+[[example]]
+name = "sync"
+required-features = ["soft-sha", "p2p"]
+
+[[test]]
+name = "mainnet"
+required-features = ["soft-sha"]
+
+[[test]]
+name = "forks"
+required-features = ["soft-sha"]
+
+[[test]]
+name = "peer"
+required-features = ["soft-sha", "p2p"]
+
 [lints.clippy]
-# Novější náhrady by zbytečně vyžadovaly nejnovější Rust; toolchain pro Xtensa bývá pozadu.
+# The newer replacements would require the latest Rust; the Xtensa toolchain often lags behind.
 manual_is_multiple_of = "allow"
 chunks_exact_to_as_chunks = "allow"

@@ -1,43 +1,110 @@
-# headers-core
+# esp32-bitcoin-headers
 
-Ověřuje bitcoinové hlavičky proudově a v konstantní paměti. Je to jádro light klienta pro ESP32:
-`no_std`, bez alokací, bez `unsafe`, bez sítě.
+A Bitcoin light client core that verifies the whole proof-of-work history in about 12 KB of state.
+
+`headers-core` is a `no_std` Rust crate with no allocations and no `unsafe`, designed for the ESP32
+(520 KB of RAM). It processes headers as a stream: a `headers` message is 162 KB long, but it is never
+held in memory.
+
+**Status:** the core and the P2P layer work on a desktop. The ESP32 firmware is not written yet.
+
+## Try it on the live network
+
+From the built-in checkpoint:
+
+```sh
+cargo run --release --example sync
+```
+
+The whole history, about 80 MB:
+
+```sh
+cargo run --release --example sync -- --genesis
+```
+
+Stay connected and print new blocks:
+
+```sh
+cargo run --release --example sync -- --watch
+```
+
+The program finds nodes through DNS seeds and connects to them directly on port 8333. It uses no
+API or other server. `--state FILE` saves the state and continues from it next time.
+
+## Use it as a library
+
+`Syncer` holds the chain and `Peer` speaks the P2P protocol. Neither does any I/O, so they work with
+any TCP stack:
 
 ```rust
 use headers_core::*;
 
 let mut sync: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
+let mut peer = Peer::new(&MAINNET, random_u64());
+let mut out = [0; Peer::SEND_MAX];
 
-sync.begin();                       // začátek zprávy `headers`
-sync.feed(kousek_z_tcp, now)?;      // libovolně velké kousky obsahu
-let summary = sync.finish()?;       // konec zprávy
-if summary.more_available() { /* pošli další getheaders s chain().locator(..) */ }
+loop {
+    loop {
+        let n = peer.poll_send(sync.chain(), now, &mut out);
+        if n == 0 { break }
+        socket.write_all(&out[..n])?;
+    }
+    let n = socket.read(&mut buffer)?;    // 0 means the peer closed the connection
+    let mut data = &buffer[..n];
+    while let Some(event) = peer.receive(&mut data, &mut sync, Some(now))? {
+        // Event::Headers(summary): new headers, a reorg, or nothing new
+    }
+}
 ```
 
-Na desce dej `Syncer` do `static`. Konstruktor je `const`, takže se stav nekopíruje přes zásobník.
+On a board, put the `Syncer` in a `static`. Its constructor is `const`, so the state never passes
+through the stack. To use hardware SHA-256, implement the `Sha256d` trait and build with
+`--no-default-features --features p2p`.
 
-## Co se ověřuje
+| Memory | Bytes on a 32-bit target |
+|---|---|
+| `Syncer`, 144 recent headers (default) | 11,948 |
+| `Syncer`, 64 recent headers | 5,548 |
+| `Peer` | 216 |
 
-Návaznost, proof-of-work, obtížnost včetně změny každých 2016 bloků, medián času z 11 bloků,
-čas nejvýš 2 hodiny v budoucnosti a minimální verze bloku. Vyhrává větev s největší prací.
+The `Syncer` holds two chains, because a side branch has to be kept until it is clear which one has
+more work.
 
-## Omezení
+## What is verified
 
-- Jen mainnet. Testnet má výjimky z obtížnosti, které tu nejsou.
-- Neověřuje transakce ani obsah bloků, jen hlavičky.
-- Neověřuje kontrolní součet zprávy a neskládá její 24bajtovou obálku; to patří do síťové vrstvy.
-- Vrátí se nejvýš o `N - 11` bloků (výchozí `N = 144`, tedy 133). Hlubší větev hlásí `UnknownParent`.
-- Prvních 10 bloků za checkpointem se nekontroluje medián času, protože starší časy nejsou známé.
-- Jeden uzel může zatajit nové bloky. Porovnávej špičku z více uzlů.
+- each header connects to the previous one
+- proof of work, and the difficulty including its change every 2016 blocks
+- time: above the median of the last 11 blocks, at most 2 hours in the future
+- the minimum block version (BIP 34, 65, 66)
 
-## Příkazy
+The branch with the most work wins.
+
+## Limits
+
+- Headers only. Transactions and block contents are not verified.
+- Mainnet and regtest. Testnet has difficulty exceptions that are not implemented.
+- Forks are followed up to `N - 11` blocks deep, 133 by default. A deeper one gives `UnknownParent`.
+- The median time is not checked for the first 10 blocks after a checkpoint, because the older times
+  are unknown.
+- A single peer can hide new blocks. Compare several, as the `sync` example does.
+- Connections use the unencrypted v1 transport.
+
+## Tests
 
 ```sh
 cargo test
-cargo build --no-default-features    # bez softwarového SHA, s vlastním `Sha256d`
+```
 
-# celý řetězec (stáhne asi 370 MB)
+The tests use real mainnet headers, including the first difficulty change in history, and mine their
+own forks on an artificial network. To verify a full copy of the chain offline (about 370 MB to
+download):
+
+```sh
 git clone --depth 1 https://github.com/bitcoincc/headers /tmp/bcc
 python3 tools/json_to_bin.py /tmp/bcc/headers/epoch /tmp/all.bin
 cargo run --release --example verify_file /tmp/all.bin
 ```
+
+## License
+
+MIT or Apache-2.0, at your option.
