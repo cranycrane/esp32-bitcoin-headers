@@ -1,31 +1,31 @@
 use crate::header::{Header, HEADER_LEN};
 
-/// Nejvíc hlaviček v jedné zprávě podle protokolu.
+/// Most headers in one message, as set by the protocol.
 pub const MAX_HEADERS: u16 = 2000;
-/// Hlavička a počet transakcí, který je v této zprávě vždy nula.
+/// A header and its transaction count, which is always zero in this message.
 const ITEM_LEN: usize = HEADER_LEN + 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ParseError {
-    /// Počet hlaviček je větší než 2000 nebo špatně zakódovaný.
+    /// The header count is above 2000 or badly encoded.
     BadCount,
-    /// Za hlavičkou není nulový počet transakcí.
+    /// The transaction count after a header is not zero.
     BadTxCount,
-    /// Zpráva obsahuje bajty navíc.
+    /// The message has extra bytes.
     TrailingData,
-    /// Zpráva skončila dřív, než měla.
+    /// The message ended early.
     Truncated,
 }
 
-/// Skládá hlavičky z kousků obsahu zprávy `headers` (bez 24bajtové obálky).
+/// Reassembles headers from chunks of a `headers` payload (without the 24-byte envelope).
 ///
-/// Hlavička, která leží v kousku celá, se předá přímo odkazem. Kopíruje se
-/// jen ta, kterou rozdělila hranice kousku.
+/// A header that lies whole in a chunk is passed on by reference. Only headers
+/// split by a chunk boundary are copied.
 #[derive(Clone)]
 pub struct HeadersParser {
     buf: [u8; ITEM_LEN],
     fill: usize,
-    /// Kolik hlaviček zbývá; `None`, dokud není přečtený počet.
+    /// Headers left to read; `None` until the count is known.
     left: Option<u16>,
 }
 
@@ -40,7 +40,7 @@ impl HeadersParser {
         HeadersParser { buf: [0; ITEM_LEN], fill: 0, left: None }
     }
 
-    /// Zpracuje další kousek a pro každou hotovou hlavičku zavolá `each`.
+    /// Processes the next chunk and calls `each` for every complete header.
     pub fn feed<E: From<ParseError>>(
         &mut self,
         mut data: &[u8],
@@ -82,7 +82,7 @@ impl HeadersParser {
         Ok(())
     }
 
-    /// Zkontroluje, že zpráva dorazila celá.
+    /// Checks that the whole message has arrived.
     pub fn finish(&self) -> Result<(), ParseError> {
         match self.left {
             Some(0) => Ok(()),

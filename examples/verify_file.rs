@@ -1,14 +1,14 @@
-//! Ověří soubor s hlavičkami (80 B každá, od genesis) stejnou cestou, jakou
-//! půjdou ze sítě: ve zprávách po 2000 a v kouscích po 1460 bajtech.
+//! Verifies a file of headers (80 bytes each, from genesis) the same way they
+//! arrive from the network: in messages of 2000 and chunks of 1460 bytes.
 use headers_core::*;
 use std::{error::Error, io::Read, time::Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = std::env::args().nth(1).ok_or("použití: verify_file SOUBOR.bin")?;
+    let path = std::env::args().nth(1).ok_or("usage: verify_file FILE.bin")?;
     let mut raw = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut raw)?;
-    // Genesis je výchozí bod, takže začínáme blokem 1.
-    let headers = raw.get(HEADER_LEN..).ok_or("prázdný soubor")?;
+    // Genesis is the starting point, so begin with block 1.
+    let headers = raw.get(HEADER_LEN..).ok_or("empty file")?;
 
     let mut sync: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_GENESIS);
     println!("Chain {} B, Syncer {} B", size_of::<Chain>(), size_of_val(&sync));
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         sync.begin();
         for chunk in msg.chunks(1460) {
             sync.feed(chunk, None)
-                .map_err(|e| format!("za výškou {}: {e:?}", sync.chain().height()))?;
+                .map_err(|e| format!("after height {}: {e:?}", sync.chain().height()))?;
         }
         sync.finish().map_err(|e| format!("{e:?}"))?;
         let c = sync.chain();
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let t = start.elapsed();
     let c = sync.chain();
-    println!("výška {}\nšpička {}\npráce {:x}", c.height(), c.tip(), c.chain_work());
-    println!("{:.2?}, {:.0} hlaviček/s", t, c.height() as f64 / t.as_secs_f64());
+    println!("height {}\ntip    {}\nwork   {:x}", c.height(), c.tip(), c.chain_work());
+    println!("{:.2?}, {:.0} headers/s", t, c.height() as f64 / t.as_secs_f64());
     Ok(())
 }

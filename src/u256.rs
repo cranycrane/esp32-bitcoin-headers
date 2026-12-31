@@ -1,7 +1,7 @@
 use core::cmp::Ordering;
 
-/// 256bitové číslo bez znaménka. Osm 32bitových slov, nejnižší první,
-/// protože ESP32 umí rychle násobit 32 × 32 bitů.
+/// Unsigned 256-bit integer: eight 32-bit limbs, least significant first,
+/// because the ESP32 multiplies 32 x 32 bits quickly.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct U256(pub(crate) [u32; 8]);
 
@@ -36,7 +36,7 @@ impl U256 {
         out
     }
 
-    /// `self < other`, použitelné i v `const`.
+    /// `self < other`, usable in `const`.
     pub const fn lt(&self, other: &U256) -> bool {
         let mut i = 8;
         while i > 0 {
@@ -59,7 +59,7 @@ impl U256 {
         true
     }
 
-    /// Součet modulo 2^256.
+    /// Sum modulo 2^256.
     pub const fn wrapping_add(&self, other: &U256) -> U256 {
         let mut out = [0u32; 8];
         let mut carry = 0u64;
@@ -73,7 +73,7 @@ impl U256 {
         U256(out)
     }
 
-    /// Rozdíl modulo 2^256.
+    /// Difference modulo 2^256.
     pub const fn wrapping_sub(&self, other: &U256) -> U256 {
         let mut out = [0u32; 8];
         let mut borrow = 0u64;
@@ -89,7 +89,7 @@ impl U256 {
         U256(out)
     }
 
-    /// `self * m / d` s mezivýsledkem na 288 bitů; `None`, když se výsledek nevejde.
+    /// `self * m / d` with a 288-bit intermediate; `None` if the result does not fit.
     pub fn mul_div(&self, m: u32, d: u32) -> Option<U256> {
         let mut wide = [0u32; 9];
         let mut carry = 0u64;
@@ -114,7 +114,7 @@ impl U256 {
         Some(U256(out))
     }
 
-    /// Dělení po bitech. Pomalé, ale volá se jen při změně obtížnosti.
+    /// Bitwise division. Slow, but only needed when the difficulty changes.
     const fn div(&self, d: &U256) -> U256 {
         let mut quot = [0u32; 8];
         let mut rem = U256::ZERO;
@@ -132,7 +132,7 @@ impl U256 {
         U256(quot)
     }
 
-    /// Průměrný počet hashů potřebný pro daný cíl: 2^256 / (cíl + 1).
+    /// Expected number of hashes needed to meet a target: 2^256 / (target + 1).
     pub const fn work_from_target(target: &U256) -> U256 {
         let one = U256([1, 0, 0, 0, 0, 0, 0, 0]);
         let mut not = [0u32; 8];
@@ -144,7 +144,7 @@ impl U256 {
         U256(not).div(&target.wrapping_add(&one)).wrapping_add(&one)
     }
 
-    /// Rozbalí pole `bits`. `None` pro nulu, záporné číslo a přetečení.
+    /// Expands a `bits` field. `None` for zero, negative and overflowing values.
     pub const fn from_compact(bits: u32) -> Option<U256> {
         let size = (bits >> 24) as usize;
         let mantissa = bits & 0x007f_ffff;
@@ -155,7 +155,7 @@ impl U256 {
         let mut i = 0;
         while i < 3 {
             let byte = (mantissa >> (8 * i)) as u8;
-            // Bajt i mantisy má váhu 256^(size - 3 + i).
+            // Mantissa byte i has weight 256^(size - 3 + i).
             if size + i >= 3 {
                 let pos = size + i - 3;
                 if pos < 32 {
@@ -174,7 +174,7 @@ impl U256 {
         }
     }
 
-    /// Zabalí číslo do formátu `bits` (zaokrouhluje dolů stejně jako Bitcoin Core).
+    /// Packs the number into `bits` form, rounding down like Bitcoin Core.
     pub fn to_compact(&self) -> u32 {
         let le = self.to_le_bytes();
         let mut size = 32;

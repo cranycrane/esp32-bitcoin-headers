@@ -1,14 +1,15 @@
 use crate::header::HEADER_LEN;
 use core::fmt;
 
-/// Hash bloku v pořadí bajtů, v jakém chodí po síti (výpis je obrácený).
+/// Block hash in network byte order (displayed reversed, as usual).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BlockHash(pub [u8; 32]);
 
 impl BlockHash {
     pub const ZERO: BlockHash = BlockHash([0; 32]);
 
-    /// Z běžného zápisu (nuly na začátku). Špatný vstup zastaví překlad, je-li v `const`.
+    /// Parses the usual notation (leading zeros first). Panics on bad input,
+    /// which is a compile error in `const` context.
     pub const fn from_hex(s: &str) -> BlockHash {
         let s = s.as_bytes();
         assert!(s.len() == 64);
@@ -26,7 +27,7 @@ const fn nibble(c: u8) -> u8 {
     match c {
         b'0'..=b'9' => c - b'0',
         b'a'..=b'f' => c - b'a' + 10,
-        _ => panic!("neplatná hexadecimální číslice"),
+        _ => panic!("invalid hex digit"),
     }
 }
 
@@ -45,8 +46,8 @@ impl fmt::Debug for BlockHash {
     }
 }
 
-/// Dvojité SHA-256 hlavičky. Vlastní trait proto, aby šlo na desce
-/// vyměnit softwarový výpočet za hardwarový bez zásahu do ověřování.
+/// Double SHA-256 of a header. A trait, so a board can swap the software
+/// implementation for a hardware one without touching the verification.
 pub trait Sha256d {
     fn sha256d(&mut self, header: &[u8; HEADER_LEN]) -> [u8; 32];
 }

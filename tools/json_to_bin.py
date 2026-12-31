@@ -1,6 +1,6 @@
-"""Převede období z github.com/bitcoincc/headers (JSON) na čistých 80 bajtů na hlavičku.
+"""Converts epochs from github.com/bitcoincc/headers (JSON) to 80 raw bytes per header.
 
-Použití: python3 json_to_bin.py SLOŽKA_EPOCH VÝSTUP.bin [OD_VÝŠKY] [PO_VÝŠKU včetně]
+Usage: python3 json_to_bin.py EPOCH_DIR OUTPUT.bin [FROM_HEIGHT] [TO_HEIGHT inclusive]
 """
 import json
 import struct
@@ -20,7 +20,7 @@ with open(dst, "wb") as out:
         for h in json.loads(path.read_text())["headers"]:
             if not lo <= h["height"] <= hi:
                 continue
-            assert h["height"] == expected, f"chybí výška {expected}"
+            assert h["height"] == expected, f"missing height {expected}"
             expected += 1
             out.write(struct.pack("<I", h["version"] & 0xFFFFFFFF))
             out.write(bytes.fromhex(h["prev_block"])[::-1])

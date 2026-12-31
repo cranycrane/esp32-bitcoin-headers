@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use headers_core::*;
 
-/// Zabalí hlavičky do obsahu zprávy `headers`.
+/// Builds a `headers` payload.
 pub fn message(headers: &[[u8; 80]]) -> Vec<u8> {
     let n = headers.len() as u16;
     let mut m = if n < 0xfd { vec![n as u8] } else { [&[0xfd][..], &n.to_le_bytes()].concat() };

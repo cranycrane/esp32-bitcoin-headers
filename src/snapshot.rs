@@ -1,6 +1,6 @@
-//! Uložení stavu do flash. Formát (little-endian):
-//! `"HDR1"`, výška, výchozí výška, práce (32), začátky období (2 × 4), počet (2),
-//! hlavičky od nejstarší (40 B každá), CRC-32 všeho předchozího.
+//! Saving the state to flash. Format (little-endian):
+//! `"HDR1"`, height, base height, work (32), epoch starts (2 x 4), count (2),
+//! headers from the oldest (40 bytes each), CRC-32 of everything before it.
 use crate::{
     chain::{Chain, Recent},
     hash::BlockHash,
@@ -15,18 +15,18 @@ const CRC: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SnapshotError {
-    /// Výstupní buffer je menší než [`Chain::SNAPSHOT_MAX`].
+    /// The output buffer is too small; [`Chain::SNAPSHOT_MAX`] always suffices.
     BufferTooSmall,
-    /// Data chybí, jsou poškozená nebo z jiné verze.
+    /// The data is missing, damaged or from another version.
     Corrupt,
 }
 
 impl<const N: usize> Chain<N> {
-    /// Největší možná velikost snímku.
+    /// Largest possible snapshot.
     pub const SNAPSHOT_MAX: usize = FIXED + N * ENTRY + CRC;
 
-    /// Zapíše stav do `out` a vrátí délku. CRC chrání před nedopsaným snímkem,
-    /// proto střídej dvě místa ve flash, ať vždy zůstane jeden platný.
+    /// Writes the state to `out` and returns its length. The CRC detects a torn
+    /// write, so alternate between two flash slots to always keep a valid one.
     pub fn save(&self, out: &mut [u8]) -> Result<usize, SnapshotError> {
         let total = FIXED + self.len * ENTRY + CRC;
         let out = out.get_mut(..total).ok_or(SnapshotError::BufferTooSmall)?;
@@ -53,8 +53,8 @@ impl<const N: usize> Chain<N> {
         Ok(total)
     }
 
-    /// Načte snímek. Při chybě se stav nezmění. Bajty za koncem snímku ignoruje,
-    /// takže stačí předat celý sektor flash.
+    /// Loads a snapshot. On error the state is unchanged. Bytes after the end are
+    /// ignored, so you can pass a whole flash sector.
     pub fn load(&mut self, data: &[u8], params: &Params) -> Result<(), SnapshotError> {
         self.try_load(data, params).ok_or(SnapshotError::Corrupt)
     }
@@ -90,7 +90,7 @@ impl<const N: usize> Chain<N> {
         }
         let target = U256::from_compact(entry(len - 1)?.bits)?;
 
-        // Snímek z většího bufferu se zkrátí na nejnovějších N hlaviček.
+        // A snapshot from a larger buffer is cut to its newest N headers.
         let keep = len.min(N);
         for (dst, i) in self.ring.iter_mut().zip(len - keep..len) {
             *dst = entry(i)?;

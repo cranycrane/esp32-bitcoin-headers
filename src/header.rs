@@ -2,7 +2,7 @@ use crate::hash::BlockHash;
 
 pub const HEADER_LEN: usize = 80;
 
-/// Pohled na 80 bajtů hlavičky. Nic nekopíruje, pole čte až na požádání.
+/// View over the 80 header bytes. Copies nothing and decodes fields on demand.
 #[derive(Clone, Copy)]
 pub struct Header<'a>(pub &'a [u8; HEADER_LEN]);
 

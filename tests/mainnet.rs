@@ -1,4 +1,4 @@
-//! Skutečné hlavičky z mainnetu. Očekávané hodnoty spočítal nezávislý skript v Pythonu.
+//! Real mainnet headers. Expected values come from an independent Python script.
 mod common;
 use common::*;
 use headers_core::*;
@@ -23,7 +23,7 @@ fn late() -> Vec<[u8; 80]> {
     split(include_bytes!("data/925344-926039.bin"))
 }
 
-/// První skutečná změna obtížnosti v historii je na výšce 32256.
+/// The first real difficulty change in history is at height 32256.
 #[test]
 fn first_retarget() {
     let h = early();
@@ -52,18 +52,18 @@ fn from_checkpoint_to_tip() {
     assert_eq!(format!("{:x}", s.chain().chain_work()), format!("{:064x}", 0xfa1acda1863a320a664d4a20u128));
 }
 
-/// Hranice kousků nesmí mít na výsledek vliv.
+/// Chunk boundaries must not affect the result.
 #[test]
 fn any_chunking() {
     let h = late();
     for chunk in [1, 2, 3, 79, 80, 81, 82, 161, 163, 536, 1460, 1 << 20] {
         let mut s: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
         send(&mut s, &h[1..], chunk, None).unwrap();
-        assert_eq!(s.chain().height(), 926_039, "kousek {chunk}");
+        assert_eq!(s.chain().height(), 926_039, "chunk {chunk}");
     }
 }
 
-/// Překlopení libovolného bitu hlavičky musí ověření odhalit.
+/// Flipping any bit of a header must be caught.
 #[test]
 fn every_bit_flip_is_caught() {
     let h = late();
@@ -76,7 +76,7 @@ fn every_bit_flip_is_caught() {
     }
 }
 
-/// Po chybě uprostřed zprávy zůstane vše před ní a synchronizace jde dál.
+/// After an error mid-message, everything before it stays and syncing continues.
 #[test]
 fn recovers_after_error() {
     let h = late();
@@ -85,7 +85,7 @@ fn recovers_after_error() {
     let mut s: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
     assert_eq!(send(&mut s, &bad, 1460, None), Err(SyncError::Header(HeaderError::ProofOfWork)));
     assert_eq!(s.chain().height(), 925_344 + 300);
-    // Jiný uzel pošle hlavičky s překryvem.
+    // Another peer sends overlapping headers.
     let r = send(&mut s, &h[250..], 1460, None).unwrap();
     assert_eq!((r.received, r.added), (446, 395));
     assert_eq!(s.chain().height(), 926_039);
@@ -114,7 +114,7 @@ fn snapshot_roundtrip_and_corruption() {
     for at in 0..len {
         let mut bad = buf;
         bad[at] ^= 0x10;
-        assert_eq!(r.restore(&bad), Err(SnapshotError::Corrupt), "bajt {at}");
+        assert_eq!(r.restore(&bad), Err(SnapshotError::Corrupt), "byte {at}");
     }
     for cut in 0..len {
         assert_eq!(r.restore(&buf[..cut]), Err(SnapshotError::Corrupt));
@@ -125,7 +125,7 @@ fn snapshot_roundtrip_and_corruption() {
     send(&mut r, &h[500..], 1460, None).unwrap();
     assert_eq!(r.chain().height(), 926_039);
 
-    // Menší buffer si vezme jen nejnovější hlavičky.
+    // A smaller buffer keeps only the newest headers.
     let mut small: Syncer<SoftSha, 32> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
     small.restore(&buf).unwrap();
     send(&mut small, &h[500..], 1460, None).unwrap();
@@ -148,7 +148,7 @@ fn malformed_messages() {
     assert_eq!(run(&good[..good.len() - 1]), parse(ParseError::Truncated));
     assert_eq!(run(&[&good[..], &[0]].concat()), parse(ParseError::TrailingData));
     assert_eq!(run(&[0xfd, 0xd1, 0x07]), parse(ParseError::BadCount)); // 2001
-    assert_eq!(run(&[0xfd, 0x05, 0x00]), parse(ParseError::BadCount)); // zbytečně dlouhý zápis
+    assert_eq!(run(&[0xfd, 0x05, 0x00]), parse(ParseError::BadCount)); // non-minimal encoding
     assert_eq!(run(&[0xfe]), parse(ParseError::BadCount));
     let mut tx = good.clone();
     tx[81] = 1;
@@ -159,7 +159,7 @@ fn malformed_messages() {
 
 #[test]
 fn compact_format() {
-    // Příklady odpovídají testům arith_uint256 v Bitcoin Core.
+    // Same cases as the arith_uint256 tests in Bitcoin Core.
     for bits in [0, 0x0012_3456, 0x0100_3456, 0x0492_3456, 0x01fe_dcba, 0xff12_3456] {
         assert_eq!(U256::from_compact(bits), None, "{bits:08x}");
     }

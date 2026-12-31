@@ -9,10 +9,10 @@ use crate::{
 pub enum SyncError {
     Parse(ParseError),
     Header(HeaderError),
-    /// Hlavičky uvnitř zprávy na sebe nenavazují.
+    /// The headers inside the message are not consecutive.
     Gap,
-    /// Neznámý předchůdce, nebo větev hlubší, než kam sahá buffer.
-    /// Pokud to hlásí víc uzlů, začni znovu od checkpointu.
+    /// Unknown parent, or a fork deeper than the buffer reaches.
+    /// If several peers cause this, start again from the checkpoint.
     UnknownParent,
 }
 
@@ -28,38 +28,38 @@ impl From<HeaderError> for SyncError {
     }
 }
 
-/// Přepnutí na větev s větší prací.
+/// Switch to a branch with more work.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reorg {
-    /// Poslední společný blok obou větví.
+    /// Last block the two branches have in common.
     pub fork_height: u32,
     pub old_tip: BlockHash,
 }
 
-/// Co přinesla jedna zpráva.
+/// What one message brought.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Summary {
     pub received: u16,
-    /// Nově ověřené hlavičky, i ty na vedlejší větvi.
+    /// Newly verified headers, including those on a side branch.
     pub added: u16,
     pub reorg: Option<Reorg>,
 }
 
 impl Summary {
-    /// Zpráva byla plná, uzel má nejspíš další hlavičky.
+    /// The message was full, so the peer probably has more headers.
     pub fn more_available(&self) -> bool {
         self.received == MAX_HEADERS
     }
 }
 
-/// Zpracovává zprávy `headers` a drží aktivní řetězec a nejvýš jednu vedlejší větev.
+/// Processes `headers` messages, keeping the active chain and at most one side branch.
 ///
-/// Každá hlavička se ověří dřív, než změní stav. Když tedy zpráva skončí chybou
-/// uprostřed, všechno před chybou platí a stav zůstává v pořádku.
+/// Every header is verified before it changes the state. If a message fails
+/// halfway, everything before the error stands and the state remains sound.
 pub struct Syncer<H, const N: usize = 144> {
     chains: [Chain<N>; 2],
     active: usize,
-    /// Výška, kde se vedlejší větev odděluje; `None`, když žádná není.
+    /// Height where the side branch splits off; `None` if there is no branch.
     fork_height: Option<u32>,
     parser: HeadersParser,
     last: Option<BlockHash>,
@@ -82,12 +82,12 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
         }
     }
 
-    /// Řetězec s největší prací.
+    /// The chain with the most work.
     pub fn chain(&self) -> &Chain<N> {
         &self.chains[self.active]
     }
 
-    /// Nahradí stav uloženým snímkem z flash.
+    /// Replaces the state with a saved snapshot.
     pub fn restore(&mut self, snapshot: &[u8]) -> Result<(), crate::SnapshotError> {
         self.chains[self.active].load(snapshot, self.params)?;
         self.fork_height = None;
@@ -95,14 +95,14 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
         Ok(())
     }
 
-    /// Volej na začátku každé zprávy `headers`, i po chybě nebo změně uzlu.
+    /// Call at the start of every `headers` message, also after an error or a peer change.
     pub fn begin(&mut self) {
         self.parser = HeadersParser::new();
         self.last = None;
         self.summary = Summary::default();
     }
 
-    /// Další kousek obsahu zprávy, libovolně velký.
+    /// Next chunk of the payload, of any size.
     pub fn feed(&mut self, data: &[u8], now: Option<u32>) -> Result<(), SyncError> {
         let Syncer { chains, active, fork_height, parser, last, summary, hasher, params } = self;
         parser.feed(data, |header| {
@@ -120,12 +120,12 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
             } else if chains[*active].depth_of(&BlockHash(hash)).is_some()
                 || (fork_height.is_some() && chains[side].depth_of(&BlockHash(hash)).is_some())
             {
-                None // tuhle už máme ověřenou
+                None // already verified
             } else {
                 let [first, second] = &mut *chains;
                 let (main, branch) = if *active == 0 { (first, second) } else { (second, first) };
                 if let Some(depth) = main.depth_of(&prev).filter(|&d| main.can_rewind(d)) {
-                    // Nová větev z aktivního řetězce nahradí tu dosavadní.
+                    // A new branch off the active chain replaces the current one.
                     branch.copy_from(main);
                     branch.rewind(depth);
                     *fork_height = Some(branch.height());
@@ -159,7 +159,7 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
         })
     }
 
-    /// Konec zprávy.
+    /// End of the message.
     pub fn finish(&mut self) -> Result<Summary, SyncError> {
         self.parser.finish()?;
         Ok(self.summary)
