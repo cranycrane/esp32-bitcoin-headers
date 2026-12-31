@@ -5,11 +5,16 @@
 //! * [`Syncer`] combines the two and handles forks and reorganizations.
 //! * [`Peer`] speaks the Bitcoin P2P protocol over any byte stream.
 //!
-//! The crate does not allocate, uses no `unsafe`, and opens no sockets itself.
+//! * [`Connection`] runs a peer over a TCP socket (feature `std`).
+//!
+//! Without the `std` feature, the crate is `no_std`, never allocates and does no
+//! I/O. It uses no `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod chain;
+#[cfg(feature = "std")]
+mod connection;
 mod hash;
 mod header;
 mod params;
@@ -21,6 +26,8 @@ mod sync;
 mod u256;
 
 pub use chain::{Chain, Checkpoint, HeaderError, LOCATOR_MAX};
+#[cfg(feature = "std")]
+pub use connection::{unix_time, Connection, ConnectionError, MAINNET_SEEDS};
 #[cfg(feature = "soft-sha")]
 pub use hash::SoftSha;
 pub use hash::{BlockHash, Sha256d};

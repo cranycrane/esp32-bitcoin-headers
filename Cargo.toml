@@ -1,18 +1,21 @@
 [package]
 name = "headers-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Streaming Bitcoin header verification in constant memory (no_std, no allocations)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cranycrane/esp32-bitcoin-headers"
 publish = false
+exclude = ["firmware"]
 
 [features]
-default = ["soft-sha", "p2p"]
+default = ["soft-sha", "std"]
 # Software SHA-256 for headers. Turn it off if you implement Sha256d on ESP32 hardware.
 soft-sha = ["dep:sha2"]
 # Bitcoin P2P protocol. Uses software SHA-256 for message checksums.
 p2p = ["dep:sha2"]
+# Connections over std::net. Also works on the ESP32 with ESP-IDF.
+std = ["p2p"]
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false, optional = true }
@@ -31,7 +34,7 @@ required-features = ["soft-sha"]
 
 [[example]]
 name = "sync"
-required-features = ["soft-sha", "p2p"]
+required-features = ["soft-sha", "std"]
 
 [[test]]
 name = "mainnet"

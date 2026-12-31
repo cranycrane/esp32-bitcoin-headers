@@ -15,10 +15,10 @@ use std::{
     collections::hash_map::RandomState,
     env, fs,
     hash::BuildHasher,
-    io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    io::ErrorKind,
+    net::{SocketAddr, ToSocketAddrs},
     process::ExitCode,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -26,19 +26,6 @@ type Sync = Syncer<SoftSha>;
 
 const USAGE: &str = "usage: sync [--genesis] [--watch] [--peers N] [--state FILE] [--regtest] [HOST:PORT ...]";
 
-/// DNS seeds from Bitcoin Core 31.4. They return addresses of random reachable nodes.
-const SEEDS: [&str; 7] = [
-    "dnsseed.bluematt.me",
-    "seed.bitcoin.jonasschnelli.ch",
-    "seed.btc.petertodd.net",
-    "seed.bitcoin.sprovoost.nl",
-    "dnsseed.emzy.de",
-    "seed.bitcoin.wiz.biz",
-    "seed.mainnet.achownodes.org",
-];
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const SYNC_TIMEOUT: Duration = Duration::from_secs(20);
 /// Nodes ping every 2 minutes, so a longer silence means a dead connection.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -128,7 +115,9 @@ fn run() -> Result<()> {
 
     let c = sync.chain();
     println!("\nheight  {}\ntip     {}\nwork    {:x}", c.height(), c.tip(), c.chain_work());
-    println!("mined   {} minutes ago", now().saturating_sub(c.tip_time()) / 60);
+    if let Some(now) = unix_time() {
+        println!("mined   {} minutes ago", now.saturating_sub(c.tip_time()) / 60);
+    }
     println!("peers   {agreed} of {} have no better chain", o.peers);
     println!("memory  {} bytes of state, {} per peer", size_of::<Sync>(), size_of::<Peer>());
     if agreed == 0 {
@@ -137,7 +126,7 @@ fn run() -> Result<()> {
 
     if let (true, Some(mut connection)) = (o.watch, last) {
         println!("\nwaiting for new blocks, stop with Ctrl+C");
-        connection.stream.set_read_timeout(Some(WATCH_TIMEOUT))?;
+        connection.set_timeout(WATCH_TIMEOUT)?;
         loop {
             let summary = connection.next_headers(&mut sync)?;
             if let Some(r) = summary.reorg {
@@ -164,7 +153,7 @@ fn addresses(o: &Options) -> Result<Vec<SocketAddr>> {
         return Err("regtest needs an address, for example 127.0.0.1:18444".into());
     }
     let mut lists: Vec<Vec<SocketAddr>> = Vec::new();
-    for seed in SEEDS {
+    for seed in MAINNET_SEEDS {
         match (seed, 8333).to_socket_addrs() {
             Ok(found) => lists.push(found.collect()),
             Err(e) => println!("{seed}: {e}"),
@@ -186,7 +175,9 @@ fn addresses(o: &Options) -> Result<Vec<SocketAddr>> {
 
 /// Brings the state up to what the peer offers and returns the open connection.
 fn sync_with(address: SocketAddr, sync: &mut Sync, o: &Options) -> Result<Connection> {
-    let mut connection = Connection::open(address, o.params)?;
+    // The standard library has no random numbers, but seeds its hash maps with them.
+    let nonce = RandomState::new().hash_one(address);
+    let mut connection = Connection::open(address, o.params, nonce)?;
     let (from, start) = (sync.chain().height(), Instant::now());
     let (mut received, mut printed) = (0u32, Instant::now());
     loop {
@@ -205,62 +196,12 @@ fn sync_with(address: SocketAddr, sync: &mut Sync, o: &Options) -> Result<Connec
     }
     let t = start.elapsed();
     println!(
-        "{address}: {received} headers in {:.1} s, height {from} -> {}",
+        "{address}: {received} headers in {:.1} s ({:.2} s computing), height {from} -> {}",
         t.as_secs_f64(),
+        connection.busy().as_secs_f64(),
         sync.chain().height()
     );
     Ok(connection)
-}
-
-struct Connection {
-    stream: TcpStream,
-    peer: Peer,
-    buffer: [u8; 1460],
-    /// Unread part of `buffer`.
-    unread: std::ops::Range<usize>,
-}
-
-impl Connection {
-    fn open(address: SocketAddr, params: &Params) -> Result<Connection> {
-        let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
-        stream.set_read_timeout(Some(SYNC_TIMEOUT))?;
-        stream.set_write_timeout(Some(SYNC_TIMEOUT))?;
-        stream.set_nodelay(true)?;
-        // The standard library has no random numbers, but seeds its hash maps with them.
-        let nonce = RandomState::new().hash_one(address);
-        Ok(Connection { stream, peer: Peer::new(params, nonce), buffer: [0; 1460], unread: 0..0 })
-    }
-
-    /// Runs the connection until the next `headers` message.
-    fn next_headers(&mut self, sync: &mut Sync) -> Result<Summary> {
-        loop {
-            let mut data = &self.buffer[self.unread.clone()];
-            let event = self
-                .peer
-                .receive(&mut data, sync, Some(now()))
-                .map_err(|e| format!("{e:?}"))?;
-            self.unread.start = self.unread.end - data.len();
-
-            let mut out = [0; Peer::SEND_MAX];
-            loop {
-                let n = self.peer.poll_send(sync.chain(), now(), &mut out);
-                if n == 0 {
-                    break;
-                }
-                self.stream.write_all(&out[..n])?;
-            }
-            match event {
-                Some(Event::Headers(summary)) => return Ok(summary),
-                Some(Event::Connected) => continue,
-                None => {}
-            }
-            let n = self.stream.read(&mut self.buffer)?;
-            if n == 0 {
-                return Err("closed by peer".into());
-            }
-            self.unread = 0..n;
-        }
-    }
 }
 
 fn save(sync: &Sync, o: &Options) -> Result<()> {
@@ -273,8 +214,4 @@ fn save(sync: &Sync, o: &Options) -> Result<()> {
         fs::rename(&temporary, path)?;
     }
     Ok(())
-}
-
-fn now() -> u32 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
 }
