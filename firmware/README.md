@@ -49,7 +49,8 @@ normal.
 
 An SSD1306 OLED module with 128 x 64 pixels and I2C turns the client into a block clock: block
 height, age of the last block, blocks until the halving, and the next difficulty change with its
-estimate. All of it comes from verified headers.
+estimate. All of it comes from verified headers. The Bitcoin logo greets you for 3 seconds after the
+start.
 
 Disconnect the board from USB first.
 

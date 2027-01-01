@@ -3,6 +3,7 @@
 use embedded_graphics::{
     draw_target::DrawTarget,
     geometry::{OriginDimensions, Point, Size},
+    image::{Image, ImageRaw},
     mono_font::{
         ascii::{FONT_6X10, FONT_9X18_BOLD},
         MonoTextStyle,
@@ -14,6 +15,10 @@ use embedded_graphics::{
 };
 
 const WIDTH: i32 = 128;
+/// How many seconds the logo stays after the start.
+const LOGO_SECONDS: u32 = 3;
+/// A coin of 64 x 64 pixels, one bit each. The Bitcoin logo is in the public domain.
+static LOGO: &[u8; 512] = include_bytes!("../assets/bitcoin.raw");
 /// Seconds before the page changes.
 const PAGE_SECONDS: u32 = 8;
 const HALVING_INTERVAL: u32 = 210_000;
@@ -97,6 +102,10 @@ pub fn draw<D>(
 where
     D: DrawTarget<Color = BinaryColor> + OriginDimensions,
 {
+    if uptime < LOGO_SECONDS {
+        let logo = ImageRaw::<BinaryColor>::new(LOGO, 64);
+        return Image::new(&logo, Point::new(32, 0)).draw(target);
+    }
     let page = page(view, charts, uptime);
     match page {
         Page::Day => return chart(target, "24 HOURS", &charts.day, view.price),
