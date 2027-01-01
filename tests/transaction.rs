@@ -3,8 +3,11 @@ use headers_core::*;
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
-    sync::mpsc,
+    net::{SocketAddr, TcpListener},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
 };
 
@@ -198,6 +201,30 @@ fn peer_for_transactions() {
         assert_eq!(get("inv", &[(2, id)]), []);
         assert!(drain(&mut peer, &sync).is_empty());
 
+        peer.request_transaction();
+        assert_eq!(
+            drain(&mut peer, &sync),
+            [("getdata".to_string(), list(&[(1, id)]))]
+        );
+        // The form without the marker and the witness data.
+        let plain = [
+            &raw[..4],
+            &raw[6..raw.len() - 4 - 107],
+            &raw[raw.len() - 4..],
+        ]
+        .concat();
+        let missing = packet("notfound", &list(&[(1, id)]));
+        assert_eq!(
+            events(&mut peer, &mut sync, &missing, chunk),
+            [Event::TransactionMissing]
+        );
+        assert_eq!(
+            events(&mut peer, &mut sync, &packet("tx", &plain), chunk),
+            [Event::TransactionHeld]
+        );
+        let other = packet("tx", &bytes(FIRST));
+        assert_eq!(events(&mut peer, &mut sync, &other, chunk), []);
+
         let envelope = peer.transaction_envelope(&t);
         assert_eq!([&envelope[..], t.bytes()].concat(), packet("tx", &raw));
     }
@@ -207,70 +234,62 @@ fn peer_for_transactions() {
 enum Behaviour {
     /// Takes the transaction and passes it on.
     Honest,
-    /// Takes it and says nothing.
+    /// Takes it and keeps it.
     Silent,
-    /// Announces it back to the one who offered it.
-    Echo,
+    /// Takes it and throws it away.
+    Refuses,
     /// Closes the connection when it gets an offer.
     Quits,
+    /// Has the transaction from the beginning.
+    Knows,
 }
 
-/// Nodes that pass the transaction to each other through a list of sockets.
+/// Nodes with a shared network between them: once an honest one has the
+/// transaction, all honest ones do.
 fn network(nodes: &[Behaviour]) -> Vec<SocketAddr> {
-    let (spread, arrived) = mpsc::channel::<(usize, Vec<u8>)>();
-    let (join, joined) = mpsc::channel::<(usize, TcpStream)>();
-    let addresses = nodes.iter().enumerate().map(|(i, &behaviour)| {
+    let spread = Arc::new(AtomicBool::new(false));
+    let run = |behaviour: Behaviour| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let (spread, join) = (spread.clone(), join.clone());
+        let spread = spread.clone();
         thread::spawn(move || {
             let mut s = listener.accept().unwrap().0;
             s.write_all(&handshake()).unwrap();
-            join.send((i, s.try_clone().unwrap())).unwrap();
+            let mut has = behaviour == Behaviour::Knows;
             let mut head = [0; 24];
             while s.read_exact(&mut head).is_ok() {
                 let mut payload =
                     vec![0; u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize];
                 s.read_exact(&mut payload).unwrap();
-                match &head[4..8] {
-                    b"inv\0" if behaviour == Behaviour::Quits => {
-                        return s.shutdown(Shutdown::Both).unwrap()
-                    }
-                    b"inv\0" => s.write_all(&packet("getdata", &payload)).unwrap(),
+                has |= behaviour == Behaviour::Honest && spread.load(Ordering::SeqCst);
+                let answer = match &head[4..8] {
+                    b"inv\0" if behaviour == Behaviour::Quits => return,
+                    b"inv\0" if !has => packet("getdata", &payload),
+                    b"getd" if has => packet("tx", &bytes(FIRST)),
+                    b"getd" => packet("notfound", &payload),
                     b"tx\0\0" => {
-                        assert_eq!(payload, bytes(SEGWIT));
-                        let id = Transaction::parse(&payload).unwrap().txid().0;
-                        let inv = packet("inv", &list(&[(1, id)]));
-                        match behaviour {
-                            Behaviour::Honest => spread.send((i, inv)).unwrap(),
-                            Behaviour::Echo => s.write_all(&inv).unwrap(),
-                            _ => {}
+                        assert_eq!(payload, bytes(FIRST));
+                        has = behaviour != Behaviour::Refuses;
+                        if behaviour == Behaviour::Honest {
+                            spread.store(true, Ordering::SeqCst);
                         }
+                        continue;
                     }
-                    _ => {}
+                    _ => continue,
+                };
+                if s.write_all(&answer).is_err() {
+                    return;
                 }
             }
         });
         address
-    });
-    let addresses: Vec<_> = addresses.collect();
-    let count = nodes.len();
-    thread::spawn(move || {
-        for (from, inv) in arrived {
-            let mut sockets: Vec<_> = (0..count).map_while(|_| joined.recv().ok()).collect();
-            for (i, s) in &mut sockets {
-                if *i != from {
-                    let _ = s.write_all(&inv);
-                }
-            }
-        }
-    });
-    addresses
+    };
+    nodes.iter().copied().map(run).collect()
 }
 
 fn run(nodes: &[Behaviour]) -> (Progress, Vec<SocketAddr>) {
     let addresses = network(nodes);
-    let raw = bytes(SEGWIT);
+    let raw = bytes(FIRST);
     let t = Transaction::parse(&raw).unwrap();
     let mut reports = vec![];
     let result = broadcast(
@@ -292,12 +311,8 @@ fn run(nodes: &[Behaviour]) -> (Progress, Vec<SocketAddr>) {
 fn broadcast_is_confirmed_by_another_node() {
     let (p, a) = run(&[Behaviour::Honest, Behaviour::Honest]);
     assert_eq!(
-        p,
-        Progress {
-            nodes: 2,
-            sent: 1,
-            seen_by: Some(a[1])
-        }
+        (p.nodes, p.sent, p.refused, p.seen_by),
+        (2, 1, 0, Some(a[1]))
     );
 }
 
@@ -305,34 +320,52 @@ fn broadcast_is_confirmed_by_another_node() {
 fn broadcast_goes_on_without_lost_nodes() {
     let (p, a) = run(&[Behaviour::Quits, Behaviour::Honest, Behaviour::Honest]);
     assert_eq!(
-        p,
-        Progress {
-            nodes: 3,
-            sent: 1,
-            seen_by: Some(a[2])
-        }
+        (p.nodes, p.sent, p.refused, p.seen_by),
+        (3, 1, 0, Some(a[2]))
+    );
+}
+
+#[test]
+fn transaction_is_already_known() {
+    let (p, a) = run(&[Behaviour::Knows, Behaviour::Knows]);
+    assert_eq!(
+        (p.nodes, p.sent, p.refused, p.seen_by),
+        (2, 0, 0, Some(a[1]))
     );
 }
 
 #[test]
 fn nobody_else_to_confirm() {
-    // What the receiving node itself says proves nothing.
-    for behaviour in [Behaviour::Silent, Behaviour::Echo] {
-        let (p, _) = run(&[behaviour]);
-        assert_eq!(
-            p,
-            Progress {
-                nodes: 1,
-                sent: 1,
-                seen_by: None
-            }
-        );
-    }
+    // What the receiving node itself says does not prove that the transaction spreads.
+    let (p, _) = run(&[Behaviour::Silent]);
+    assert_eq!(
+        p,
+        Progress {
+            nodes: 1,
+            sent: 1,
+            accepted: 1,
+            ..Progress::default()
+        }
+    );
+}
+
+#[test]
+fn refused_by_all() {
+    let (p, _) = run(&[Behaviour::Refuses; 4]);
+    assert_eq!(
+        p,
+        Progress {
+            nodes: 4,
+            sent: 2,
+            refused: 2,
+            ..Progress::default()
+        }
+    );
 }
 
 #[test]
 fn no_nodes() {
-    let raw = bytes(SEGWIT);
+    let raw = bytes(FIRST);
     let t = Transaction::parse(&raw).unwrap();
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()

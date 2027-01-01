@@ -80,7 +80,7 @@ fn run() -> Result<()> {
     // The standard library has no random numbers, but seeds its hash maps with them.
     let random = RandomState::new().hash_one(0);
     println!("\nconnecting to {nodes} nodes");
-    let mut sent = 0;
+    let mut last = Progress::default();
     let result = broadcast(
         &transaction,
         params,
@@ -89,37 +89,53 @@ fn run() -> Result<()> {
         random,
         &mut sync,
         |p| {
-            if p.sent > sent {
-                sent = p.sent;
-                println!("sent to {sent} of {} nodes", p.nodes);
-            } else if let Some(address) = p.seen_by {
+            if p.sent > last.sent {
+                println!("sent to {} of {} nodes", p.sent, p.nodes);
+            }
+            if p.accepted > last.accepted {
+                println!("accepted by {}", p.accepted);
+            }
+            if p.refused > last.refused {
+                println!("refused by {}", p.refused);
+            }
+            if let Some(address) = p.seen_by {
                 println!("{address} has it from the network");
-            } else {
+            }
+            if *p
+                == (Progress {
+                    nodes: p.nodes,
+                    ..Progress::default()
+                })
+            {
                 println!("connected to {}", p.nodes);
             }
+            last = *p;
         },
     );
 
     match result {
         Progress {
-            seen_by: Some(_), ..
+            seen_by: Some(_),
+            sent,
+            ..
         } => {
-            println!("\nThe transaction is spreading. Now it waits for a miner.");
+            let already = if sent == 0 { "already " } else { "" };
+            println!("\nThe transaction is {already}spreading. Now it waits for a miner.");
             Ok(())
         }
         Progress { nodes: 0, .. } => Err("no node could be used; is the port blocked?".into()),
-        Progress { sent: 0, .. } => Err(
-            "no node wanted the transaction: they already have it, or they rejected it recently"
-                .into(),
-        ),
-        Progress { nodes: 1, .. } => {
-            Err("sent, but there was no other node to confirm that it spreads".into())
+        Progress { accepted: 1.., .. } => {
+            println!(
+                "\nAccepted, but no other node has confirmed yet that the transaction spreads."
+            );
+            Ok(())
         }
-        _ => Err(
-            "sent, but no other node announced it; it was probably rejected (coins already spent, \
-                  fee too low or wrong signature)"
+        Progress { refused: 1.., .. } => Err(
+            "refused; the transaction is probably already mined, its coins are \
+                                              spent, the fee is too low, or a signature is wrong"
                 .into(),
         ),
+        _ => Err("the nodes did not answer, so the result is unknown".into()),
     }
 }
 

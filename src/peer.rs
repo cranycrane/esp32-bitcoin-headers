@@ -65,6 +65,10 @@ pub enum Event {
     TransactionWanted,
     /// The peer announced the transaction we watch for, so it accepted it.
     TransactionSeen,
+    /// The peer sent us the transaction we asked for, so it accepted it.
+    TransactionHeld,
+    /// The peer does not have the transaction we asked for, or not yet.
+    TransactionMissing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,8 @@ enum Kind {
     Ping,
     Inv,
     GetData,
+    NotFound,
+    Transaction,
     Headers,
     Addresses,
     /// Anything we do not need. Read and dropped.
@@ -89,6 +95,7 @@ struct Outbox {
     get_headers: bool,
     get_addresses: bool,
     announce: bool,
+    get_transaction: bool,
     pong: Option<[u8; 8]>,
 }
 
@@ -185,6 +192,17 @@ impl Peer {
         self.out.announce = self.connected;
     }
 
+    /// Asks the peer if it has the transaction from [`watch`](Self::watch) or
+    /// [`announce`](Self::announce). [`Event::TransactionHeld`] or
+    /// [`Event::TransactionMissing`] follows.
+    ///
+    /// Nodes hide a new transaction until they announce it to others. Bitcoin Core
+    /// does that at random times, every 5 seconds on average, so ask repeatedly.
+    pub fn request_transaction(&mut self) {
+        self.out.get_transaction =
+            self.connected && self.for_transactions && self.watched.is_some();
+    }
+
     /// What to send in front of the transaction.
     pub fn transaction_envelope(&self, transaction: &Transaction) -> [u8; 24] {
         envelope(&self.magic, b"tx", transaction.bytes())
@@ -245,7 +263,7 @@ impl Peer {
                 sync.feed(part, now).map_err(PeerError::Sync)?;
             } else if self.kind == Kind::Addresses {
                 self.read_list(part, ADDRESS, Self::read_address);
-            } else if matches!(self.kind, Kind::Inv | Kind::GetData) {
+            } else if matches!(self.kind, Kind::Inv | Kind::GetData | Kind::NotFound) {
                 self.read_list(part, ITEM, Self::read_item);
             } else {
                 let n = part.len().min(SMALL - self.small_len);
@@ -279,6 +297,8 @@ impl Peer {
             // Before the handshake ends, chain data has no meaning.
             b"inv\0\0\0\0\0\0\0\0\0" if self.connected => Kind::Inv,
             b"getdata\0\0\0\0\0" if self.connected => Kind::GetData,
+            b"notfound\0\0\0\0" if self.for_transactions => Kind::NotFound,
+            b"tx\0\0\0\0\0\0\0\0\0\0" if self.for_transactions => Kind::Transaction,
             b"headers\0\0\0\0\0" if self.connected && !self.for_transactions => Kind::Headers,
             b"addr\0\0\0\0\0\0\0\0"
                 if self.left as usize > UNASKED_ADDRESSES * ADDRESS + 1
@@ -348,7 +368,8 @@ impl Peer {
         if self.kind == Kind::Skip {
             return Ok(None);
         }
-        if Sha256::digest(self.checksum.finalize_reset())[..4] != self.envelope[20..24] {
+        let hash: [u8; 32] = Sha256::digest(self.checksum.finalize_reset()).into();
+        if hash[..4] != self.envelope[20..24] {
             return Err(PeerError::Checksum);
         }
         let small = &self.small[..self.small_len];
@@ -385,6 +406,11 @@ impl Peer {
                 self.out.get_headers = true;
             }
             Kind::GetData if self.mentioned => return Ok(Some(Event::TransactionWanted)),
+            Kind::NotFound if self.mentioned => return Ok(Some(Event::TransactionMissing)),
+            // We ask for the form without witness data, whose hash is the ID.
+            Kind::Transaction if self.watched == Some(Txid(hash)) => {
+                return Ok(Some(Event::TransactionHeld));
+            }
             Kind::Headers => {
                 let summary = sync.finish().map_err(PeerError::Sync)?;
                 // Without progress, the same request would only bring the same answer.
@@ -392,7 +418,7 @@ impl Peer {
                 return Ok(Some(Event::Headers(summary)));
             }
             Kind::Addresses if !self.addresses().is_empty() => return Ok(Some(Event::Addresses)),
-            Kind::Addresses | Kind::Verack | Kind::Inv | Kind::GetData | Kind::Skip => {}
+            _ => {}
         }
         Ok(None)
     }
@@ -441,6 +467,13 @@ impl Peer {
             m.put(&TRANSACTION.to_le_bytes());
             m.put(&txid.0);
             b"inv"
+        } else if let (true, Some(txid)) =
+            (core::mem::take(&mut self.out.get_transaction), self.watched)
+        {
+            m.put(&[1]);
+            m.put(&TRANSACTION.to_le_bytes());
+            m.put(&txid.0);
+            b"getdata"
         } else {
             return 0;
         };

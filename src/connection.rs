@@ -138,6 +138,11 @@ impl Connection {
         self.peer.announce(txid);
     }
 
+    /// See [`Peer::request_transaction`].
+    pub fn request_transaction(&mut self) {
+        self.peer.request_transaction();
+    }
+
     /// Answers [`Event::TransactionWanted`].
     pub fn send_transaction(&mut self, transaction: &Transaction) -> Result<(), ConnectionError> {
         self.stream

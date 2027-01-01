@@ -39,9 +39,14 @@ cargo run --release --example send -- HEX
 ```
 
 Sends a signed transaction directly to Bitcoin nodes, without any server. Nodes never say that they
-rejected a transaction. So the program offers it to some nodes and listens to others: when one of
-those announces it, the transaction is spreading. This usually takes 10 to 30 seconds, and the program
-gives up after 90. `--check` only prints the transaction ID and the amounts.
+rejected a transaction, so the program finds out in two ways:
+
+- It asks the nodes that got the transaction to send it back. Those that still do not have it after
+  20 seconds refused it.
+- It waits until the transaction appears in nodes that did not get it from us. That proves that it is
+  spreading, and usually takes 10 to 30 seconds.
+
+`--check` only prints the transaction ID and the amounts.
 
 In a program, use `broadcast`.
 
