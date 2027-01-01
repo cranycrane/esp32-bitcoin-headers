@@ -45,6 +45,17 @@ GENESIS=1 cargo run --release
 Such a build starts from genesis after every restart. A plain `cargo run --release` returns to
 normal.
 
+## How it finds nodes
+
+1. Two nodes that worked before. They are saved in flash, so a restart does not need DNS.
+2. If there are not enough, nodes that other nodes told it about. It keeps up to 64, at most one
+   from each network, and takes at most 8 from a single node.
+3. One node from the DNS seeds, because a group of liars could recommend only each other. Private
+   addresses from DNS filters are skipped.
+4. If nothing else works, a list built into the firmware.
+
+The three nodes it compares are always from different networks.
+
 ## Tuning
 
 The log shows the numbers to optimize: time per hash, headers per second, computing time per header,

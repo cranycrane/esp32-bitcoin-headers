@@ -4,6 +4,7 @@
 // The file may be shared with other projects and contain more than we need.
 #[allow(dead_code)]
 mod config;
+mod nodes;
 mod store;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
@@ -19,13 +20,14 @@ use esp_idf_svc::wifi::{
     AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi, PowerSaveMode,
 };
 use headers_core::{
-    is_public, unix_time, Connection, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET,
-    MAINNET_CHECKPOINT, MAINNET_GENESIS, MAINNET_SEEDS,
+    unix_time, Connection, Event, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET,
+    MAINNET_CHECKPOINT, MAINNET_GENESIS,
 };
 use log::{error, info, warn};
+use nodes::{Nodes, PEERS};
 use std::error::Error;
 use std::hint::black_box;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,8 +38,6 @@ type Sync = Syncer<SoftSha>;
 /// `GENESIS=1 cargo run --release` ignores the saved state and verifies the
 /// whole history.
 const FROM_GENESIS: bool = option_env!("GENESIS").is_some();
-/// How many nodes must have no better chain. A single one could hide new blocks.
-const PEERS: usize = 3;
 const CLIENT_STACK: usize = 12 * 1024;
 /// Nodes ping every 2 minutes, so a longer silence means a dead connection.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(3 * 60);
@@ -138,9 +138,12 @@ fn run_client(mut store: Store) {
         }
     }
     wait_for_time();
-    let mut known = Vec::new();
+    let mut nodes = Nodes::default();
+    if let Err(e) = store.load_nodes(&mut nodes) {
+        warn!("Cannot read the saved nodes: {e}");
+    }
     loop {
-        if let Err(e) = follow_chain(&mut sync, &mut store, &mut known) {
+        if let Err(e) = follow_chain(&mut sync, &mut store, &mut nodes) {
             warn!("{e}, starting over");
         }
         if let Err(e) = store.save(&sync) {
@@ -167,10 +170,10 @@ fn wait_for_time() {
 fn follow_chain(
     sync: &mut Sync,
     store: &mut Store,
-    known: &mut Vec<SocketAddr>,
+    nodes: &mut Nodes,
 ) -> Result<(), Box<dyn Error>> {
     info!("Starting at height {}", sync.chain().height());
-    let mut connections = compare_nodes(sync, known);
+    let mut connections = nodes.connect(sync);
     if connections.is_empty() {
         return Err("No node could be used".into());
     }
@@ -188,7 +191,7 @@ fn follow_chain(
     info!("Waiting for new blocks");
     let mut result = Ok(());
     while let Some(connection) = connections.pop() {
-        result = watch(connection, sync, store);
+        result = watch(connection, sync, store, nodes);
         if let (Err(e), false) = (&result, connections.is_empty()) {
             warn!("{e}, {} nodes in reserve", connections.len());
         }
@@ -201,12 +204,21 @@ fn watch(
     mut connection: Connection,
     sync: &mut Sync,
     store: &mut Store,
+    nodes: &mut Nodes,
 ) -> Result<(), Box<dyn Error>> {
     connection.set_timeout(WATCH_TIMEOUT)?;
     connection.set_deadline(Some(Instant::now() + STALE_AFTER));
     let mut saved = Instant::now();
     loop {
-        let summary = connection.next_headers(sync)?;
+        let summary = match connection.next_event(sync)? {
+            Event::Headers(summary) => summary,
+            Event::Addresses => {
+                nodes.learn(connection.addresses());
+                store.save_nodes(nodes)?;
+                continue;
+            }
+            Event::Connected => continue,
+        };
         if let Some(r) = summary.reorg {
             warn!(
                 "Reorg after height {}, dropped {}",
@@ -262,69 +274,6 @@ fn sync_with(address: SocketAddr, sync: &mut Sync) -> Result<Connection, Box<dyn
         );
     }
     Ok(connection)
-}
-
-/// Syncs with up to `PEERS` nodes and returns the open connections.
-///
-/// Nodes that worked before go first, so that a reconnect does not depend on DNS.
-/// At least one node is always a new one: old acquaintances alone could mislead us.
-fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Vec<Connection> {
-    let mut good = Vec::new();
-    let mut connections = Vec::new();
-    let mut attempt = |address, good: &mut Vec<SocketAddr>| match sync_with(address, sync) {
-        Ok(connection) => {
-            good.push(address);
-            connections.push(connection);
-            true
-        }
-        Err(e) => {
-            warn!("{address}: {e}");
-            false
-        }
-    };
-
-    for &address in known.iter() {
-        if good.len() < PEERS - 1 {
-            attempt(address, &mut good);
-        }
-    }
-
-    // One node from each seed, so that no single seed picks all of them. A random
-    // start keeps one bad seed from blocking us.
-    // SAFETY: only reads the hardware generator.
-    let start = unsafe { esp_random() } as usize;
-    let mut failed_lookups = 0;
-    for i in 0..MAINNET_SEEDS.len() {
-        // Without DNS, each lookup takes 14 seconds. Try the known nodes again instead.
-        if good.len() == PEERS || failed_lookups == 2 {
-            break;
-        }
-        let seed = MAINNET_SEEDS[(start % MAINNET_SEEDS.len() + i) % MAINNET_SEEDS.len()];
-        match (seed, 8333).to_socket_addrs() {
-            Ok(found) => {
-                for address in found {
-                    if !is_public(address.ip()) {
-                        warn!("{seed}: blocked by a DNS filter? It gave {}", address.ip());
-                        continue;
-                    }
-                    let seen = known.contains(&address) || good.contains(&address);
-                    if !seen && attempt(address, &mut good) {
-                        break;
-                    }
-                }
-            }
-            Err(e) => {
-                failed_lookups += 1;
-                warn!("{seed}: {e}");
-            }
-        }
-    }
-
-    // If nothing worked, the network is probably down and the old nodes are still fine.
-    if !good.is_empty() {
-        *known = good;
-    }
-    connections
 }
 
 /// Baseline for optimization: how long one header hash takes on this chip.
