@@ -6,6 +6,7 @@ use crate::{
     hash::{BlockHash, Sha256d},
     params::Params,
     sync::{Summary, SyncError, Syncer},
+    transaction::{Transaction, Txid},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,12 @@ const ENVELOPE: usize = 24;
 const MAX_PAYLOAD: u32 = 4_000_000;
 /// Enough for the parts of short messages we read, and for one address.
 const SMALL: usize = 40;
+/// Type and hash in `inv` and `getdata`.
+const ITEM: usize = 4 + 32;
+const TRANSACTION: u32 = 1;
+const BLOCK: u32 = 2;
+/// Set in a type when the witness is wanted too.
+const WITNESS: u32 = 1 << 30;
 /// Time, services, IPv6 address and port.
 const ADDRESS: usize = 4 + 8 + 16 + 2;
 /// Nodes also pass on single addresses without being asked. Longer messages are
@@ -53,6 +60,11 @@ pub enum Event {
     Headers(Summary),
     /// The peer told us about other nodes; see [`Peer::addresses`].
     Addresses,
+    /// The peer wants the transaction we announced. Send it the 24 bytes of
+    /// [`Peer::transaction_envelope`] and then the transaction.
+    TransactionWanted,
+    /// The peer announced the transaction we watch for, so it accepted it.
+    TransactionSeen,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +73,7 @@ enum Kind {
     Verack,
     Ping,
     Inv,
+    GetData,
     Headers,
     Addresses,
     /// Anything we do not need. Read and dropped.
@@ -75,6 +88,7 @@ struct Outbox {
     send_headers: bool,
     get_headers: bool,
     get_addresses: bool,
+    announce: bool,
     pong: Option<[u8; 8]>,
 }
 
@@ -98,12 +112,18 @@ pub struct Peer {
     left: u32,
     small: [u8; SMALL],
     small_len: usize,
-    /// Inside `addr`: is the count already read?
+    /// Inside a list: is the count already read?
     counted: bool,
     checksum: Sha256,
     got_version: bool,
     connected: bool,
     addresses: Sample,
+    /// For transactions instead of headers.
+    for_transactions: bool,
+    /// The transaction we send or wait for.
+    watched: Option<Txid>,
+    /// Does the current message mention it?
+    mentioned: bool,
     out: Outbox,
 }
 
@@ -128,14 +148,52 @@ impl Peer {
             got_version: false,
             connected: false,
             addresses: Sample::new(nonce),
-            out: Outbox { version: true, ..Outbox::default() },
+            for_transactions: false,
+            watched: None,
+            mentioned: false,
+            out: Outbox {
+                version: true,
+                ..Outbox::default()
+            },
         }
+    }
+
+    /// A peer for sending a transaction or watching for one. It ignores headers
+    /// and blocks. The node announces all new transactions to us, several per
+    /// second, so use such a connection only for a short time.
+    pub fn for_transactions(params: &Params, nonce: u64) -> Peer {
+        Peer {
+            for_transactions: true,
+            ..Peer::new(params, nonce)
+        }
+    }
+
+    /// Reports [`Event::TransactionSeen`] when the peer announces the transaction.
+    /// Needs a peer created by [`for_transactions`](Self::for_transactions).
+    pub fn watch(&mut self, txid: Txid) {
+        self.watched = Some(txid);
+    }
+
+    /// Offers the transaction to the peer. [`Event::TransactionWanted`] follows,
+    /// unless the peer already has the transaction or rejected it recently. Call
+    /// it after [`Event::Connected`].
+    ///
+    /// The peer does not say whether it accepts the transaction, and it does not
+    /// announce it back to us. Only other peers can confirm that it spreads.
+    pub fn announce(&mut self, txid: Txid) {
+        self.watched = Some(txid);
+        self.out.announce = self.connected;
+    }
+
+    /// What to send in front of the transaction.
+    pub fn transaction_envelope(&self, transaction: &Transaction) -> [u8; 24] {
+        envelope(&self.magic, b"tx", transaction.bytes())
     }
 
     /// Asks the peer for headers after our tip. Happens automatically after the
     /// handshake, after a full `headers` message, and after a block announcement.
     pub fn request_headers(&mut self) {
-        self.out.get_headers = self.connected;
+        self.out.get_headers = self.connected && !self.for_transactions;
     }
 
     /// Asks the peer for addresses of other nodes. Call it after
@@ -186,7 +244,9 @@ impl Peer {
             if self.kind == Kind::Headers {
                 sync.feed(part, now).map_err(PeerError::Sync)?;
             } else if self.kind == Kind::Addresses {
-                self.read_addresses(part);
+                self.read_list(part, ADDRESS, Self::read_address);
+            } else if matches!(self.kind, Kind::Inv | Kind::GetData) {
+                self.read_list(part, ITEM, Self::read_item);
             } else {
                 let n = part.len().min(SMALL - self.small_len);
                 self.small[self.small_len..][..n].copy_from_slice(&part[..n]);
@@ -218,9 +278,11 @@ impl Peer {
             b"ping\0\0\0\0\0\0\0\0" => Kind::Ping,
             // Before the handshake ends, chain data has no meaning.
             b"inv\0\0\0\0\0\0\0\0\0" if self.connected => Kind::Inv,
-            b"headers\0\0\0\0\0" if self.connected => Kind::Headers,
+            b"getdata\0\0\0\0\0" if self.connected => Kind::GetData,
+            b"headers\0\0\0\0\0" if self.connected && !self.for_transactions => Kind::Headers,
             b"addr\0\0\0\0\0\0\0\0"
-                if self.left as usize > UNASKED_ADDRESSES * ADDRESS + 1 && self.addresses().is_empty() =>
+                if self.left as usize > UNASKED_ADDRESSES * ADDRESS + 1
+                    && self.addresses().is_empty() =>
             {
                 Kind::Addresses
             }
@@ -228,13 +290,14 @@ impl Peer {
         };
         self.small_len = 0;
         self.counted = false;
+        self.mentioned = false;
         self.checksum = Sha256::new();
         Ok(())
     }
 
-    /// Reads `addr`: a count and then fixed-size items. The length of the message
+    /// Reads a count and then items of a fixed size. The length of the message
     /// already says where it ends, so the count itself is only skipped.
-    fn read_addresses(&mut self, mut data: &[u8]) {
+    fn read_list(&mut self, mut data: &[u8], size: usize, read: fn(&mut Self)) {
         while let [byte, rest @ ..] = data {
             self.small[self.small_len] = *byte;
             self.small_len += 1;
@@ -244,11 +307,21 @@ impl Peer {
                     self.counted = true;
                     self.small_len = 0;
                 }
-            } else if self.small_len == ADDRESS {
+            } else if self.small_len == size {
                 self.small_len = 0;
-                self.read_address();
+                read(self);
             }
         }
+    }
+
+    /// Looks for our transaction, or for a block if we follow headers.
+    fn read_item(&mut self) {
+        let kind = u32::from_le_bytes([self.small[0], self.small[1], self.small[2], self.small[3]]);
+        self.mentioned |= match kind & !WITNESS {
+            TRANSACTION => self.watched.is_some_and(|t| t.0 == self.small[4..ITEM]),
+            BLOCK => self.kind == Kind::Inv && !self.for_transactions,
+            _ => false,
+        };
     }
 
     fn read_address(&mut self) {
@@ -298,20 +371,20 @@ impl Peer {
             }
             Kind::Verack if self.got_version && !self.connected => {
                 self.connected = true;
-                self.out.send_headers = true;
-                self.out.get_headers = true;
+                self.out.send_headers = !self.for_transactions;
+                self.out.get_headers = !self.for_transactions;
                 return Ok(Some(Event::Connected));
             }
             Kind::Ping => {
                 self.out.pong = Some(small.try_into().map_err(|_| PeerError::Malformed)?);
             }
-            Kind::Inv => {
-                // Transactions are switched off in `version`, so the first item decides.
-                // Type 2 is a block; the top bits are flags.
-                if let [1..=0xfd, kind, 0, 0, _, ..] = small {
-                    self.out.get_headers |= *kind == 2;
+            Kind::Inv if self.mentioned => {
+                if self.for_transactions {
+                    return Ok(Some(Event::TransactionSeen));
                 }
+                self.out.get_headers = true;
             }
+            Kind::GetData if self.mentioned => return Ok(Some(Event::TransactionWanted)),
             Kind::Headers => {
                 let summary = sync.finish().map_err(PeerError::Sync)?;
                 // Without progress, the same request would only bring the same answer.
@@ -319,7 +392,7 @@ impl Peer {
                 return Ok(Some(Event::Headers(summary)));
             }
             Kind::Addresses if !self.addresses().is_empty() => return Ok(Some(Event::Addresses)),
-            Kind::Addresses | Kind::Verack | Kind::Skip => {}
+            Kind::Addresses | Kind::Verack | Kind::Inv | Kind::GetData | Kind::Skip => {}
         }
         Ok(None)
     }
@@ -342,7 +415,7 @@ impl Peer {
             m.put(&[USER_AGENT.len() as u8]);
             m.put(USER_AGENT);
             m.put(&chain.height().to_le_bytes());
-            m.put(&[0]); // do not relay transactions to us
+            m.put(&[self.for_transactions as u8]); // should transactions be announced to us?
             b"version"
         } else if core::mem::take(&mut self.out.verack) {
             b"verack"
@@ -363,6 +436,11 @@ impl Peer {
             b"getheaders"
         } else if core::mem::take(&mut self.out.get_addresses) {
             b"getaddr"
+        } else if let (true, Some(txid)) = (core::mem::take(&mut self.out.announce), self.watched) {
+            m.put(&[1]);
+            m.put(&TRANSACTION.to_le_bytes());
+            m.put(&txid.0);
+            b"inv"
         } else {
             return 0;
         };
@@ -388,13 +466,17 @@ impl Message<'_> {
     }
 
     fn seal(self, magic: &[u8; 4], command: &[u8]) -> usize {
-        let (envelope, rest) = self.out.split_at_mut(ENVELOPE);
-        let payload = &rest[..self.len - ENVELOPE];
-        envelope.fill(0);
-        envelope[..4].copy_from_slice(magic);
-        envelope[4..][..command.len()].copy_from_slice(command);
-        envelope[16..20].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        envelope[20..].copy_from_slice(&Sha256::digest(Sha256::digest(payload))[..4]);
+        let (front, rest) = self.out.split_at_mut(ENVELOPE);
+        front.copy_from_slice(&envelope(magic, command, &rest[..self.len - ENVELOPE]));
         self.len
     }
+}
+
+fn envelope(magic: &[u8; 4], command: &[u8], payload: &[u8]) -> [u8; ENVELOPE] {
+    let mut e = [0; ENVELOPE];
+    e[..4].copy_from_slice(magic);
+    e[4..][..command.len()].copy_from_slice(command);
+    e[16..20].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    e[20..].copy_from_slice(&Sha256::digest(Sha256::digest(payload))[..4]);
+    e
 }

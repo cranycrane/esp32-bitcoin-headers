@@ -36,6 +36,10 @@ required-features = ["soft-sha"]
 name = "sync"
 required-features = ["soft-sha", "std"]
 
+[[example]]
+name = "send"
+required-features = ["soft-sha", "std"]
+
 [[test]]
 name = "mainnet"
 required-features = ["soft-sha"]
@@ -51,6 +55,10 @@ required-features = ["soft-sha", "p2p"]
 [[test]]
 name = "connection"
 required-features = ["std"]
+
+[[test]]
+name = "transaction"
+required-features = ["soft-sha", "std"]
 
 [lints.clippy]
 # The newer replacements would require the latest Rust; the Xtensa toolchain often lags behind.

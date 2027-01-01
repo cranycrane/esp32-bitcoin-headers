@@ -64,7 +64,7 @@ pub fn watch(
                     }
                 }
                 Ok(Some(Event::Addresses)) => nodes.learn(node.connection.addresses()),
-                Ok(Some(Event::Connected) | None) => {}
+                Ok(_) => {}
                 // Removed below; the other indexes stay valid.
                 Err(e) => node.fail(&e),
             }

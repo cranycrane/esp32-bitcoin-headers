@@ -32,6 +32,19 @@ cargo run --release --example sync -- --watch
 The program finds nodes through DNS seeds and connects to them directly on port 8333. It uses no
 API or other server. `--state FILE` saves the state and continues from it next time.
 
+## Send a transaction
+
+```sh
+cargo run --release --example send -- HEX
+```
+
+Sends a signed transaction directly to Bitcoin nodes, without any server. Nodes never say that they
+rejected a transaction. So the program offers it to some nodes and listens to others: when one of
+those announces it, the transaction is spreading. This usually takes 10 to 30 seconds, and the program
+gives up after 90. `--check` only prints the transaction ID and the amounts.
+
+In a program, use `broadcast`.
+
 ## Use it as a library
 
 With the standard library, which includes ESP-IDF, use `Connection` as the `sync` example does.
@@ -83,7 +96,9 @@ The branch with the most work wins.
 
 ## Limits
 
-- Headers only. Transactions and block contents are not verified.
+- Headers only. Transactions and block contents are not verified. Before sending, only the structure of
+  a transaction is checked, not its signatures, coins or fee.
+- The nodes that get a transaction from you see your IP address.
 - Mainnet and regtest. Testnet has difficulty exceptions that are not implemented.
 - Forks are followed up to `N - 11` blocks deep, 133 by default. A deeper one gives `UnknownParent`.
 - The median time is not checked for the first 10 blocks after a checkpoint, because the older times

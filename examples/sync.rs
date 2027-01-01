@@ -10,6 +10,8 @@
 //! * `--state FILE`: save the state and continue from it next time
 //! * `--peers N`: how many peers to compare, 3 by default
 //! * `--regtest`: use a local Bitcoin Core test network
+mod common;
+
 use headers_core::*;
 use std::{
     collections::hash_map::RandomState,
@@ -24,7 +26,8 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Sync = Syncer<SoftSha>;
 
-const USAGE: &str = "usage: sync [--genesis] [--watch] [--peers N] [--state FILE] [--regtest] [HOST:PORT ...]";
+const USAGE: &str =
+    "usage: sync [--genesis] [--watch] [--peers N] [--state FILE] [--regtest] [HOST:PORT ...]";
 
 /// Nodes ping every 2 minutes, so a longer silence means a dead connection.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -114,12 +117,24 @@ fn run() -> Result<()> {
     save(&sync, &o)?;
 
     let c = sync.chain();
-    println!("\nheight  {}\ntip     {}\nwork    {:x}", c.height(), c.tip(), c.chain_work());
+    println!(
+        "\nheight  {}\ntip     {}\nwork    {:x}",
+        c.height(),
+        c.tip(),
+        c.chain_work()
+    );
     if let Some(now) = unix_time() {
-        println!("mined   {} minutes ago", now.saturating_sub(c.tip_time()) / 60);
+        println!(
+            "mined   {} minutes ago",
+            now.saturating_sub(c.tip_time()) / 60
+        );
     }
     println!("peers   {agreed} of {} have no better chain", o.peers);
-    println!("memory  {} bytes of state, {} per peer", size_of::<Sync>(), size_of::<Peer>());
+    println!(
+        "memory  {} bytes of state, {} per peer",
+        size_of::<Sync>(),
+        size_of::<Peer>()
+    );
     if agreed == 0 {
         return Err("no peer could be used; is port 8333 blocked?".into());
     }
@@ -130,7 +145,10 @@ fn run() -> Result<()> {
         loop {
             let summary = connection.next_headers(&mut sync)?;
             if let Some(r) = summary.reorg {
-                println!("reorg after height {}, dropped {}", r.fork_height, r.old_tip);
+                println!(
+                    "reorg after height {}, dropped {}",
+                    r.fork_height, r.old_tip
+                );
             }
             if summary.added > 0 {
                 println!("{}  {}", sync.chain().height(), sync.chain().tip());
@@ -145,32 +163,17 @@ fn addresses(o: &Options) -> Result<Vec<SocketAddr>> {
     if !o.addresses.is_empty() {
         let mut all = Vec::new();
         for a in &o.addresses {
-            all.extend(a.to_socket_addrs().map_err(|e| format!("{a:?} is not HOST:PORT: {e}\n{USAGE}"))?);
+            all.extend(
+                a.to_socket_addrs()
+                    .map_err(|e| format!("{a:?} is not HOST:PORT: {e}\n{USAGE}"))?,
+            );
         }
         return Ok(all);
     }
     if !std::ptr::eq(o.params, &MAINNET) {
         return Err("regtest needs an address, for example 127.0.0.1:18444".into());
     }
-    let mut lists: Vec<Vec<SocketAddr>> = Vec::new();
-    for seed in MAINNET_SEEDS {
-        match (seed, 8333).to_socket_addrs() {
-            Ok(found) => lists.push(found.collect()),
-            Err(e) => println!("{seed}: {e}"),
-        }
-    }
-    // Take turns between seeds, so that no single one picks all our peers.
-    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-    let mut all: Vec<SocketAddr> = Vec::new();
-    for i in 0..longest {
-        for a in lists.iter().filter_map(|l| l.get(i)) {
-            if is_public(a.ip()) && !all.contains(a) {
-                all.push(*a);
-            }
-        }
-    }
-    all.truncate(40);
-    Ok(all)
+    Ok(common::from_dns())
 }
 
 /// Brings the state up to what the peer offers and returns the open connection.
@@ -184,7 +187,10 @@ fn sync_with(address: SocketAddr, sync: &mut Sync, o: &Options) -> Result<Connec
         let summary = connection.next_headers(sync)?;
         received += summary.received as u32;
         if let Some(r) = summary.reorg {
-            println!("{address}: better chain, reorg after height {}", r.fork_height);
+            println!(
+                "{address}: better chain, reorg after height {}",
+                r.fork_height
+            );
         }
         if !summary.more_available() || summary.added == 0 {
             break;

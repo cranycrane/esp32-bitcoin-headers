@@ -6,6 +6,7 @@
 //! * [`Peer`] speaks the Bitcoin P2P protocol over any byte stream.
 //!
 //! * [`Connection`] runs a peer over a TCP socket (feature `std`).
+//! * [`broadcast`] sends a signed transaction and waits until it spreads (feature `std`).
 //!
 //! Without the `std` feature, the crate is `no_std`, never allocates and does no
 //! I/O. It uses no `unsafe`.
@@ -13,6 +14,8 @@
 #![forbid(unsafe_code)]
 
 mod addresses;
+#[cfg(feature = "std")]
+mod broadcast;
 mod chain;
 #[cfg(feature = "std")]
 mod connection;
@@ -24,9 +27,13 @@ mod parser;
 mod peer;
 mod snapshot;
 mod sync;
+#[cfg(feature = "p2p")]
+mod transaction;
 mod u256;
 
 pub use addresses::{is_public, same_network, AddressBook, MAINNET_FIXED_NODES};
+#[cfg(feature = "std")]
+pub use broadcast::{broadcast, Progress};
 pub use chain::{Chain, Checkpoint, HeaderError, LOCATOR_MAX};
 #[cfg(feature = "std")]
 pub use connection::{unix_time, Connection, ConnectionError, MAINNET_SEEDS};
@@ -43,4 +50,6 @@ pub use parser::{HeadersParser, ParseError, MAX_HEADERS};
 pub use peer::{Event, Peer, PeerError};
 pub use snapshot::SnapshotError;
 pub use sync::{Reorg, Summary, SyncError, Syncer};
+#[cfg(feature = "p2p")]
+pub use transaction::{Output, Transaction, TransactionError, Txid};
 pub use u256::U256;

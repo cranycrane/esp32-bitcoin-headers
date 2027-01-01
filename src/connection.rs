@@ -6,6 +6,7 @@ use crate::{
     params::{Params, MAINNET_CHECKPOINT},
     peer::{Event, Peer, PeerError},
     sync::{Summary, Syncer},
+    transaction::{Transaction, Txid},
 };
 use std::{
     boxed::Box,
@@ -77,11 +78,24 @@ pub struct Connection {
 impl Connection {
     /// Connects to a node. `nonce` should be random.
     pub fn open(address: SocketAddr, params: &Params, nonce: u64) -> Result<Self, ConnectionError> {
+        Self::open_peer(address, Peer::new(params, nonce))
+    }
+
+    /// Connects to a node with [`Peer::for_transactions`].
+    pub fn open_for_transactions(
+        address: SocketAddr,
+        params: &Params,
+        nonce: u64,
+    ) -> Result<Self, ConnectionError> {
+        Self::open_peer(address, Peer::for_transactions(params, nonce))
+    }
+
+    fn open_peer(address: SocketAddr, peer: Peer) -> Result<Self, ConnectionError> {
         let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
         stream.set_nodelay(true)?;
         let connection = Connection {
             stream,
-            peer: Peer::new(params, nonce),
+            peer,
             buffer: vec![0; BUFFER].into(),
             unread: 0..0,
             busy: Duration::ZERO,
@@ -112,6 +126,24 @@ impl Connection {
     /// default port. Filled before [`Event::Addresses`].
     pub fn addresses(&self) -> &[Ipv4Addr] {
         self.peer.addresses()
+    }
+
+    /// See [`Peer::watch`].
+    pub fn watch(&mut self, txid: Txid) {
+        self.peer.watch(txid);
+    }
+
+    /// See [`Peer::announce`].
+    pub fn announce(&mut self, txid: Txid) {
+        self.peer.announce(txid);
+    }
+
+    /// Answers [`Event::TransactionWanted`].
+    pub fn send_transaction(&mut self, transaction: &Transaction) -> Result<(), ConnectionError> {
+        self.stream
+            .write_all(&self.peer.transaction_envelope(transaction))?;
+        self.stream.write_all(transaction.bytes())?;
+        Ok(())
     }
 
     /// Runs the connection until the next `headers` message is processed.
@@ -181,10 +213,15 @@ impl Connection {
     }
 
     /// Sends what is waiting, such as a request for addresses.
-    pub fn send<H: Sha256d, const N: usize>(&mut self, sync: &Syncer<H, N>) -> Result<(), ConnectionError> {
+    pub fn send<H: Sha256d, const N: usize>(
+        &mut self,
+        sync: &Syncer<H, N>,
+    ) -> Result<(), ConnectionError> {
         let mut out = [0; Peer::SEND_MAX];
         loop {
-            let n = self.peer.poll_send(sync.chain(), unix_time().unwrap_or(0), &mut out);
+            let n = self
+                .peer
+                .poll_send(sync.chain(), unix_time().unwrap_or(0), &mut out);
             if n == 0 {
                 return Ok(());
             }
@@ -196,5 +233,7 @@ impl Connection {
 /// The current time, or `None` if the clock is clearly not set yet.
 pub fn unix_time() -> Option<u32> {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    u32::try_from(t.as_secs()).ok().filter(|&t| t > MAINNET_CHECKPOINT.time)
+    u32::try_from(t.as_secs())
+        .ok()
+        .filter(|&t| t > MAINNET_CHECKPOINT.time)
 }
