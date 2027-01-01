@@ -61,7 +61,6 @@ static SYNC: Mutex<Sync> = Mutex::new(Syncer::new(
 fn main() -> Result<(), Box<dyn Error>> {
     link_patches();
     EspLogger::initialize_default();
-    measure_hashing();
 
     let peripherals = Peripherals::take()?;
     let events = EspSystemEventLoop::take()?;
@@ -131,6 +130,7 @@ fn connect(wifi: &mut BlockingWifi<EspWifi<'static>>) -> Result<(), EspError> {
 /// Runs forever. After an error it starts over with other nodes; the verified
 /// chain stays.
 fn run_client(mut store: Store) {
+    measure_hashing();
     let mut sync = SYNC.lock().unwrap_or_else(PoisonError::into_inner);
     if !FROM_GENESIS {
         if let Err(e) = store.load(&mut sync) {
@@ -208,6 +208,9 @@ fn watch(
 ) -> Result<(), Box<dyn Error>> {
     connection.set_timeout(WATCH_TIMEOUT)?;
     connection.set_deadline(Some(Instant::now() + STALE_AFTER));
+    // Only now: answers waiting in the reserve connections would use up the Wi-Fi
+    // receive buffers and stop all traffic.
+    connection.request_addresses();
     let mut saved = Instant::now();
     loop {
         let summary = match connection.next_event(sync)? {
