@@ -27,7 +27,10 @@ fn late() -> Vec<[u8; 80]> {
 }
 
 fn new() -> (Peer, Syncer<SoftSha>) {
-    (Peer::new(&MAINNET, 7), Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT))
+    (
+        Peer::new(&MAINNET, 7),
+        Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT),
+    )
 }
 
 /// Feeds bytes in chunks; returns events and the commands sent in reply.
@@ -58,14 +61,22 @@ fn drain(peer: &mut Peer, sync: &Syncer<SoftSha>) -> Vec<(String, Vec<u8>)> {
         if n == 0 {
             return all;
         }
-        let name = std::str::from_utf8(&out[4..16]).unwrap().trim_end_matches('\0').to_string();
+        let name = std::str::from_utf8(&out[4..16])
+            .unwrap()
+            .trim_end_matches('\0')
+            .to_string();
         assert_eq!(out[..n], packet(&name, &out[24..n]), "{name}: bad envelope");
         all.push((name, out[24..n].to_vec()));
     }
 }
 
 fn handshake() -> Vec<u8> {
-    [version(70_016, 1 | 8), packet("wtxidrelay", &[]), packet("verack", &[])].concat()
+    [
+        version(70_016, 1 | 8),
+        packet("wtxidrelay", &[]),
+        packet("verack", &[]),
+    ]
+    .concat()
 }
 
 #[test]
@@ -82,13 +93,24 @@ fn whole_session_in_any_chunks() {
     for chunk in [1, 7, 23, 24, 25, 1460, 1 << 20] {
         let (mut peer, mut sync) = new();
         let (events, sent) = run(&mut peer, &mut sync, &session, chunk).unwrap();
-        let added = Summary { received: 695, added: 695, reorg: None };
+        let added = Summary {
+            received: 695,
+            added: 695,
+            reorg: None,
+        };
         assert_eq!(
             events,
-            [Event::Connected, Event::Headers(added), Event::Headers(Summary::default())],
+            [
+                Event::Connected,
+                Event::Headers(added),
+                Event::Headers(Summary::default())
+            ],
             "chunk {chunk}"
         );
-        assert_eq!(sent, ["version", "verack", "sendheaders", "getheaders", "pong"]);
+        assert_eq!(
+            sent,
+            ["version", "verack", "sendheaders", "getheaders", "pong"]
+        );
         assert_eq!(sync.chain().height(), 926_039);
         assert!(!peer.is_mid_headers());
     }
@@ -99,10 +121,14 @@ fn whole_session_in_any_chunks() {
 fn verack_bytes() {
     let (mut peer, mut sync) = new();
     drain(&mut peer, &sync);
-    peer.receive(&mut &version(70_016, 1)[..], &mut sync, None).unwrap();
+    peer.receive(&mut &version(70_016, 1)[..], &mut sync, None)
+        .unwrap();
     let mut out = [0; Peer::SEND_MAX];
     let n = peer.poll_send(sync.chain(), 0, &mut out);
-    assert_eq!(out[..n], *b"\xf9\xbe\xb4\xd9verack\0\0\0\0\0\0\0\0\0\0\x5d\xf6\xe0\xe2");
+    assert_eq!(
+        out[..n],
+        *b"\xf9\xbe\xb4\xd9verack\0\0\0\0\0\0\0\0\0\0\x5d\xf6\xe0\xe2"
+    );
 }
 
 #[test]
@@ -111,7 +137,10 @@ fn message_contents() {
     let first = drain(&mut peer, &sync);
     let v = &first[0].1;
     assert_eq!(v[..4], 70_016u32.to_le_bytes());
-    assert_eq!(v[v.len() - 5..], [&925_344u32.to_le_bytes()[..], &[0]].concat());
+    assert_eq!(
+        v[v.len() - 5..],
+        [&925_344u32.to_le_bytes()[..], &[0]].concat()
+    );
 
     run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
     peer.request_headers();
@@ -127,7 +156,10 @@ fn pong_repeats_the_nonce() {
     run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
     let ping = packet("ping", b"abcdefgh");
     peer.receive(&mut &ping[..], &mut sync, None).unwrap();
-    assert_eq!(drain(&mut peer, &sync), [("pong".to_string(), b"abcdefgh".to_vec())]);
+    assert_eq!(
+        drain(&mut peer, &sync),
+        [("pong".to_string(), b"abcdefgh".to_vec())]
+    );
 }
 
 #[test]
@@ -145,7 +177,9 @@ fn block_announcement_requests_headers() {
 fn full_message_requests_more_only_with_progress() {
     const EARLY: Checkpoint = Checkpoint {
         height: 30_240,
-        hash: BlockHash::from_hex("000000000fa8bfa0f0dd32f956b874b2c7f1772c5fbedcb1b35e03335c7fb0a8"),
+        hash: BlockHash::from_hex(
+            "000000000fa8bfa0f0dd32f956b874b2c7f1772c5fbedcb1b35e03335c7fb0a8",
+        ),
         time: 1_261_130_161,
         bits: 0x1d00_ffff,
         chain_work: U256::ZERO,
@@ -155,7 +189,10 @@ fn full_message_requests_more_only_with_progress() {
     let mut peer = Peer::new(&MAINNET, 7);
     run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
     let full = packet("headers", &message(&h[1..2001]));
-    assert_eq!(run(&mut peer, &mut sync, &full, 1460).unwrap().1, ["getheaders"]);
+    assert_eq!(
+        run(&mut peer, &mut sync, &full, 1460).unwrap().1,
+        ["getheaders"]
+    );
 }
 
 #[test]
@@ -165,7 +202,10 @@ fn bad_peers() {
         run(&mut peer, &mut sync, bytes, 1460).unwrap_err()
     };
     let after = |bytes: Vec<u8>| fail(&[handshake(), bytes].concat());
-    assert_eq!(fail(b"HTTP/1.1 400 Bad Request\r\n\r\n"), PeerError::WrongMagic);
+    assert_eq!(
+        fail(b"HTTP/1.1 400 Bad Request\r\n\r\n"),
+        PeerError::WrongMagic
+    );
     assert_eq!(fail(&version(70_011, 1)), PeerError::Unsuitable);
     assert_eq!(fail(&version(70_016, 0)), PeerError::Unsuitable);
     assert_eq!(fail(&packet("version", &[0; 11])), PeerError::Malformed);
@@ -201,7 +241,13 @@ fn order_and_reconnect() {
     assert!(peer.is_mid_headers());
 
     let mut second = Peer::new(&MAINNET, 8);
-    run(&mut second, &mut sync, &[handshake(), headers].concat(), 1460).unwrap();
+    run(
+        &mut second,
+        &mut sync,
+        &[handshake(), headers].concat(),
+        1460,
+    )
+    .unwrap();
     assert_eq!(sync.chain().height(), 926_039);
 }
 
@@ -216,7 +262,11 @@ fn address(ip: [u8; 4], port: u16, services: u64) -> Vec<u8> {
 
 fn addr(items: &[Vec<u8>]) -> Vec<u8> {
     let n = items.len() as u16;
-    let mut p = if n < 0xfd { vec![n as u8] } else { [&[0xfd][..], &n.to_le_bytes()].concat() };
+    let mut p = if n < 0xfd {
+        vec![n as u8]
+    } else {
+        [&[0xfd][..], &n.to_le_bytes()].concat()
+    };
     p.extend(items.concat());
     packet("addr", &p)
 }
@@ -233,7 +283,9 @@ fn asks_for_addresses_only_when_told() {
 
 #[test]
 fn learns_addresses() {
-    let many: Vec<_> = (0..1000u16).map(|i| address([60, i as u8, (i >> 8) as u8, 1], 8333, 9)).collect();
+    let many: Vec<_> = (0..1000u16)
+        .map(|i| address([60, i as u8, (i >> 8) as u8, 1], 8333, 9))
+        .collect();
     for chunk in [1, 29, 30, 31, 1460, 1 << 20] {
         for n in [12, 252, 253, 1000] {
             let (mut peer, mut sync) = new();
@@ -271,7 +323,10 @@ fn ignores_useless_addresses() {
     let (mut peer, mut sync) = new();
     run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
     // Too short to be an answer, so it must not use up the only chance.
-    assert!(run(&mut peer, &mut sync, &addr(&items[..5]), 99).unwrap().0.is_empty());
+    assert!(run(&mut peer, &mut sync, &addr(&items[..5]), 99)
+        .unwrap()
+        .0
+        .is_empty());
     run(&mut peer, &mut sync, &addr(&items), 99).unwrap();
     assert_eq!(peer.addresses(), [std::net::Ipv4Addr::new(61, 1, 1, 1)]);
 }
@@ -279,7 +334,9 @@ fn ignores_useless_addresses() {
 /// Every address has a similar chance, wherever it is in the message.
 #[test]
 fn address_choice_is_even() {
-    let many: Vec<_> = (0..200u8).map(|i| address([60, i, 1, 1], 8333, 9)).collect();
+    let many: Vec<_> = (0..200u8)
+        .map(|i| address([60, i, 1, 1], 8333, 9))
+        .collect();
     let message = [handshake(), addr(&many)].concat();
     let mut quarters = [0; 4];
     for seed in 0..2000u64 {
@@ -291,5 +348,8 @@ fn address_choice_is_even() {
         }
     }
     // Expected 4000 each.
-    assert!(quarters.iter().all(|q| (3700..4300).contains(q)), "{quarters:?}");
+    assert!(
+        quarters.iter().all(|q| (3700..4300).contains(q)),
+        "{quarters:?}"
+    );
 }

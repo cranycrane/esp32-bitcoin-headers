@@ -4,14 +4,20 @@ use headers_core::*;
 use std::{error::Error, io::Read, time::Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: verify_file FILE.bin")?;
+    let path = std::env::args()
+        .nth(1)
+        .ok_or("usage: verify_file FILE.bin")?;
     let mut raw = Vec::new();
     std::fs::File::open(path)?.read_to_end(&mut raw)?;
     // Genesis is the starting point, so begin with block 1.
     let headers = raw.get(HEADER_LEN..).ok_or("empty file")?;
 
     let mut sync: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_GENESIS);
-    println!("Chain {} B, Syncer {} B", size_of::<Chain>(), size_of_val(&sync));
+    println!(
+        "Chain {} B, Syncer {} B",
+        size_of::<Chain>(),
+        size_of_val(&sync)
+    );
 
     let mut msg = Vec::with_capacity(162_003);
     let start = Instant::now();
@@ -41,7 +47,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let t = start.elapsed();
     let c = sync.chain();
-    println!("height {}\ntip    {}\nwork   {:x}", c.height(), c.tip(), c.chain_work());
-    println!("{:.2?}, {:.0} headers/s", t, c.height() as f64 / t.as_secs_f64());
+    println!(
+        "height {}\ntip    {}\nwork   {:x}",
+        c.height(),
+        c.tip(),
+        c.chain_work()
+    );
+    println!(
+        "{:.2?}, {:.0} headers/s",
+        t,
+        c.height() as f64 / t.as_secs_f64()
+    );
     Ok(())
 }

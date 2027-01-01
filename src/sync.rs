@@ -76,7 +76,11 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
             fork_height: None,
             parser: HeadersParser::new(),
             last: None,
-            summary: Summary { received: 0, added: 0, reorg: None },
+            summary: Summary {
+                received: 0,
+                added: 0,
+                reorg: None,
+            },
             hasher,
             params,
         }
@@ -104,7 +108,16 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
 
     /// Next chunk of the payload, of any size.
     pub fn feed(&mut self, data: &[u8], now: Option<u32>) -> Result<(), SyncError> {
-        let Syncer { chains, active, fork_height, parser, last, summary, hasher, params } = self;
+        let Syncer {
+            chains,
+            active,
+            fork_height,
+            parser,
+            last,
+            summary,
+            hasher,
+            params,
+        } = self;
         parser.feed(data, |header| {
             let hash = hasher.sha256d(header.0);
             let prev = header.prev();
@@ -123,7 +136,11 @@ impl<H: Sha256d, const N: usize> Syncer<H, N> {
                 None // already verified
             } else {
                 let [first, second] = &mut *chains;
-                let (main, branch) = if *active == 0 { (first, second) } else { (second, first) };
+                let (main, branch) = if *active == 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
                 if let Some(depth) = main.depth_of(&prev).filter(|&d| main.can_rewind(d)) {
                     // A new branch off the active chain replaces the current one.
                     branch.copy_from(main);

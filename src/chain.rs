@@ -47,7 +47,11 @@ pub(crate) struct Recent {
 }
 
 impl Recent {
-    pub const EMPTY: Recent = Recent { hash: BlockHash::ZERO, time: 0, bits: 0 };
+    pub const EMPTY: Recent = Recent {
+        hash: BlockHash::ZERO,
+        time: 0,
+        bits: 0,
+    };
 }
 
 /// State of one chain, with its last `N` headers in a ring buffer.
@@ -80,7 +84,11 @@ impl<const N: usize> Chain<N> {
             None => panic!("invalid bits in checkpoint"),
         };
         let mut ring = [Recent::EMPTY; N];
-        ring[0] = Recent { hash: cp.hash, time: cp.time, bits: cp.bits };
+        ring[0] = Recent {
+            hash: cp.hash,
+            time: cp.time,
+            bits: cp.bits,
+        };
         Chain {
             height: cp.height,
             base_height: cp.height,
@@ -118,7 +126,11 @@ impl<const N: usize> Chain<N> {
     /// Header `depth` blocks below the tip; valid only for `depth < len`.
     pub(crate) fn recent(&self, depth: usize) -> &Recent {
         debug_assert!(depth < self.len);
-        let i = if depth <= self.head { self.head - depth } else { self.head + N - depth };
+        let i = if depth <= self.head {
+            self.head - depth
+        } else {
+            self.head + N - depth
+        };
         &self.ring[i]
     }
 
@@ -145,7 +157,11 @@ impl<const N: usize> Chain<N> {
         let height = self.height + 1;
         let new_epoch = height % RETARGET_INTERVAL == 0;
 
-        let bits = if new_epoch { self.next_bits(params) } else { tip.bits };
+        let bits = if new_epoch {
+            self.next_bits(params)
+        } else {
+            tip.bits
+        };
         if header.bits() != bits {
             return Err(HeaderError::WrongDifficulty);
         }
@@ -165,7 +181,11 @@ impl<const N: usize> Chain<N> {
         if now.is_some_and(|n| time as u64 > n as u64 + MAX_FUTURE) {
             return Err(HeaderError::TimeTooNew);
         }
-        let min_version = 1 + params.min_version_heights.iter().filter(|&&h| height >= h).count();
+        let min_version = 1 + params
+            .min_version_heights
+            .iter()
+            .filter(|&&h| height >= h)
+            .count();
         if header.version() < min_version as i32 {
             return Err(HeaderError::Version);
         }
@@ -182,7 +202,11 @@ impl<const N: usize> Chain<N> {
         self.chain_work = self.chain_work.wrapping_add(&self.work_per_block);
         self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
         self.len = (self.len + 1).min(N);
-        self.ring[self.head] = Recent { hash: BlockHash(*hash), time, bits };
+        self.ring[self.head] = Recent {
+            hash: BlockHash(*hash),
+            time,
+            bits,
+        };
         Ok(())
     }
 
@@ -195,7 +219,10 @@ impl<const N: usize> Chain<N> {
         let span = params.target_timespan;
         let actual = (self.tip_time() as i64 - self.epoch_start[0] as i64)
             .clamp(span as i64 / 4, span as i64 * 4) as u32;
-        match (self.target.mul_div(actual, span), U256::from_compact(params.pow_limit_bits)) {
+        match (
+            self.target.mul_div(actual, span),
+            U256::from_compact(params.pow_limit_bits),
+        ) {
             (Some(t), Some(limit)) if t <= limit => t.to_compact(),
             _ => params.pow_limit_bits,
         }

@@ -47,7 +47,10 @@ pub fn is_public(address: IpAddr) -> bool {
         IpAddr::V6(a) => {
             // fc00::/7 is private, fe80::/10 link-local.
             let first = a.segments()[0];
-            !(a.is_loopback() || a.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
+            !(a.is_loopback()
+                || a.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80)
         }
     }
 }
@@ -74,7 +77,12 @@ impl Sample {
     const SIZE: usize = 8;
 
     pub fn new(seed: u64) -> Sample {
-        Sample { chosen: [Ipv4Addr::UNSPECIFIED; Self::SIZE], len: 0, seen: 0, random: seed | 1 }
+        Sample {
+            chosen: [Ipv4Addr::UNSPECIFIED; Self::SIZE],
+            len: 0,
+            seen: 0,
+            random: seed | 1,
+        }
     }
 
     pub fn as_slice(&self) -> &[Ipv4Addr] {
@@ -118,7 +126,10 @@ impl<const N: usize> Default for AddressBook<N> {
 
 impl<const N: usize> AddressBook<N> {
     pub const fn new() -> Self {
-        AddressBook { entries: [Ipv4Addr::UNSPECIFIED; N], len: 0 }
+        AddressBook {
+            entries: [Ipv4Addr::UNSPECIFIED; N],
+            len: 0,
+        }
     }
 
     pub fn as_slice(&self) -> &[Ipv4Addr] {

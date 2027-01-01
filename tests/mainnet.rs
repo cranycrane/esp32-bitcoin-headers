@@ -10,7 +10,8 @@ const EARLY: Checkpoint = Checkpoint {
     bits: 0x1d00_ffff,
     chain_work: U256::from_be_bytes(&{
         let mut b = [0; 32];
-        [b[25], b[26], b[27], b[28], b[29], b[30], b[31]] = [0x00, 0x76, 0x21, 0x76, 0x21, 0x76, 0x21];
+        [b[25], b[26], b[27], b[28], b[29], b[30], b[31]] =
+            [0x00, 0x76, 0x21, 0x76, 0x21, 0x76, 0x21];
         b
     }),
 };
@@ -28,7 +29,9 @@ fn late() -> Vec<[u8; 80]> {
 fn first_retarget() {
     let h = early();
     let mut s: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &EARLY);
-    assert!(send(&mut s, &h[1..2001], 1460, None).unwrap().more_available());
+    assert!(send(&mut s, &h[1..2001], 1460, None)
+        .unwrap()
+        .more_available());
     let last = send(&mut s, &h[2001..], 1460, None).unwrap();
     assert!(!last.more_available());
     assert_eq!(s.chain().height(), 32_300);
@@ -36,7 +39,10 @@ fn first_retarget() {
         s.chain().tip().to_string(),
         "000000006aabd4d47b6c19f13d562f7d1563d92ab7708efceb28590a5b9161cf"
     );
-    assert_eq!(format!("{:x}", s.chain().chain_work()), format!("{:064x}", 0x7e35b93665eau64));
+    assert_eq!(
+        format!("{:x}", s.chain().chain_work()),
+        format!("{:064x}", 0x7e35b93665eau64)
+    );
 }
 
 #[test]
@@ -50,7 +56,10 @@ fn from_checkpoint_to_tip() {
     assert_eq!((r.received, r.added, r.reorg), (695, 695, None));
     assert_eq!(s.chain().epoch_start_time(), MAINNET_CHECKPOINT.time);
     assert_eq!(s.chain().height(), 926_039);
-    assert_eq!(format!("{:x}", s.chain().chain_work()), format!("{:064x}", 0xfa1acda1863a320a664d4a20u128));
+    assert_eq!(
+        format!("{:x}", s.chain().chain_work()),
+        format!("{:064x}", 0xfa1acda1863a320a664d4a20u128)
+    );
 }
 
 /// Chunk boundaries must not affect the result.
@@ -84,7 +93,10 @@ fn recovers_after_error() {
     let mut bad = h[1..].to_vec();
     bad[300][40] ^= 1;
     let mut s: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
-    assert_eq!(send(&mut s, &bad, 1460, None), Err(SyncError::Header(HeaderError::ProofOfWork)));
+    assert_eq!(
+        send(&mut s, &bad, 1460, None),
+        Err(SyncError::Header(HeaderError::ProofOfWork))
+    );
     assert_eq!(s.chain().height(), 925_344 + 300);
     // Another peer sends overlapping headers.
     let r = send(&mut s, &h[250..], 1460, None).unwrap();
@@ -147,7 +159,10 @@ fn malformed_messages() {
     let parse = |e| Err(SyncError::Parse(e));
     assert_eq!(run(&[]), parse(ParseError::Truncated));
     assert_eq!(run(&good[..good.len() - 1]), parse(ParseError::Truncated));
-    assert_eq!(run(&[&good[..], &[0]].concat()), parse(ParseError::TrailingData));
+    assert_eq!(
+        run(&[&good[..], &[0]].concat()),
+        parse(ParseError::TrailingData)
+    );
     assert_eq!(run(&[0xfd, 0xd1, 0x07]), parse(ParseError::BadCount)); // 2001
     assert_eq!(run(&[0xfd, 0x05, 0x00]), parse(ParseError::BadCount)); // non-minimal encoding
     assert_eq!(run(&[0xfe]), parse(ParseError::BadCount));
@@ -161,7 +176,14 @@ fn malformed_messages() {
 #[test]
 fn compact_format() {
     // Same cases as the arith_uint256 tests in Bitcoin Core.
-    for bits in [0, 0x0012_3456, 0x0100_3456, 0x0492_3456, 0x01fe_dcba, 0xff12_3456] {
+    for bits in [
+        0,
+        0x0012_3456,
+        0x0100_3456,
+        0x0492_3456,
+        0x01fe_dcba,
+        0xff12_3456,
+    ] {
         assert_eq!(U256::from_compact(bits), None, "{bits:08x}");
     }
     for (bits, back) in [
@@ -172,6 +194,10 @@ fn compact_format() {
         (0x0500_9234, 0x0500_9234),
         (0x2012_3456, 0x2012_3456),
     ] {
-        assert_eq!(U256::from_compact(bits).unwrap().to_compact(), back, "{bits:08x}");
+        assert_eq!(
+            U256::from_compact(bits).unwrap().to_compact(),
+            back,
+            "{bits:08x}"
+        );
     }
 }

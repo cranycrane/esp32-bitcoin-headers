@@ -8,8 +8,19 @@ fn public_addresses() {
         assert!(is_public(a.parse().unwrap()), "{a}");
     }
     for a in [
-        "10.0.254.4", "192.168.0.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "::",
-        "::1", "100.64.0.1", "224.0.0.1", "255.255.255.255", "fd00::1", "fe80::1",
+        "10.0.254.4",
+        "192.168.0.1",
+        "172.16.0.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "0.0.0.0",
+        "::",
+        "::1",
+        "100.64.0.1",
+        "224.0.0.1",
+        "255.255.255.255",
+        "fd00::1",
+        "fe80::1",
     ] {
         assert!(!is_public(a.parse().unwrap()), "{a}");
     }
@@ -19,7 +30,12 @@ fn public_addresses() {
 fn fixed_nodes_are_usable() {
     for (i, &a) in MAINNET_FIXED_NODES.iter().enumerate() {
         assert!(is_public(a.into()), "{a}");
-        assert!(MAINNET_FIXED_NODES[..i].iter().all(|&b| !same_network(a, b)), "{a}");
+        assert!(
+            MAINNET_FIXED_NODES[..i]
+                .iter()
+                .all(|&b| !same_network(a, b)),
+            "{a}"
+        );
     }
 }
 

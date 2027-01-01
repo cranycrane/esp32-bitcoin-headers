@@ -37,7 +37,11 @@ impl Default for HeadersParser {
 
 impl HeadersParser {
     pub const fn new() -> Self {
-        HeadersParser { buf: [0; ITEM_LEN], fill: 0, left: None }
+        HeadersParser {
+            buf: [0; ITEM_LEN],
+            fill: 0,
+            left: None,
+        }
     }
 
     /// Processes the next chunk and calls `each` for every complete header.

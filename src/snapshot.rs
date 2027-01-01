@@ -61,7 +61,9 @@ impl<const N: usize> Chain<N> {
 
     fn try_load(&mut self, data: &[u8], params: &Params) -> Option<()> {
         let fixed: &[u8; FIXED] = data.first_chunk()?;
-        let word = |at: usize| u32::from_le_bytes([fixed[at], fixed[at + 1], fixed[at + 2], fixed[at + 3]]);
+        let word = |at: usize| {
+            u32::from_le_bytes([fixed[at], fixed[at + 1], fixed[at + 2], fixed[at + 3]])
+        };
         let len = u16::from_le_bytes([fixed[52], fixed[53]]) as usize;
         let body = FIXED + len * ENTRY;
         let stored = data.get(body..body + CRC)?;

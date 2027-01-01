@@ -74,12 +74,24 @@ fn reorg_and_back() {
 
     // The branch continues in the next message and overtakes the active chain.
     let r = send(&mut s, &b[3..5], 1460, None).unwrap();
-    assert_eq!(r.reorg, Some(Reorg { fork_height: 50, old_tip: hash(&a[2]) }));
+    assert_eq!(
+        r.reorg,
+        Some(Reorg {
+            fork_height: 50,
+            old_tip: hash(&a[2])
+        })
+    );
     assert_eq!((s.chain().height(), s.chain().tip()), (55, hash(&b[4])));
 
     // And back again, this time including headers we already know.
     let r = send(&mut s, &a, 1460, None).unwrap();
-    assert_eq!(r.reorg, Some(Reorg { fork_height: 50, old_tip: hash(&b[4]) }));
+    assert_eq!(
+        r.reorg,
+        Some(Reorg {
+            fork_height: 50,
+            old_tip: hash(&b[4])
+        })
+    );
     assert_eq!((r.received, r.added), (10, 7));
     assert_eq!((s.chain().height(), s.chain().tip()), (60, hash(&a[9])));
 
@@ -105,7 +117,11 @@ fn reorg_across_retarget() {
     let next = |last: u32| {
         let span = EASY.target_timespan;
         let limit = U256::from_compact(START.bits).unwrap();
-        limit.mul_div(last - START.time, span).unwrap().min(limit).to_compact()
+        limit
+            .mul_div(last - START.time, span)
+            .unwrap()
+            .min(limit)
+            .to_compact()
     };
     let (pa, ta) = end(&a);
     let (pb, tb) = end(&b);
@@ -137,7 +153,10 @@ fn reorg_across_retarget() {
         send(&mut s, part, 1460, None).unwrap();
     }
     send(&mut s, &a[..5], 1460, None).unwrap();
-    assert_eq!(send(&mut s, &wrong, 1460, None), Err(SyncError::Header(HeaderError::WrongDifficulty)));
+    assert_eq!(
+        send(&mut s, &wrong, 1460, None),
+        Err(SyncError::Header(HeaderError::WrongDifficulty))
+    );
 }
 
 /// Fork depth is limited: 11 headers must remain for the median.
@@ -180,7 +199,10 @@ fn time_and_version_rules() {
             break;
         }
     }
-    assert_eq!(send(&mut new::<144>(), &[old], 1460, None), Err(SyncError::Header(HeaderError::Version)));
+    assert_eq!(
+        send(&mut new::<144>(), &[old], 1460, None),
+        Err(SyncError::Header(HeaderError::Version))
+    );
 }
 
 #[test]
@@ -192,9 +214,17 @@ fn locator_shape() {
     let n = s.chain().locator(&mut out);
     let heights: Vec<_> = out[..n]
         .iter()
-        .map(|h| trunk.iter().position(|b| hash(b) == *h).map_or(0, |i| i + 1))
+        .map(|h| {
+            trunk
+                .iter()
+                .position(|b| hash(b) == *h)
+                .map_or(0, |i| i + 1)
+        })
         .collect();
-    assert_eq!(heights, [100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 89, 85, 77, 61, 29, 0]);
+    assert_eq!(
+        heights,
+        [100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 89, 85, 77, 61, 29, 0]
+    );
 }
 
 /// Two branches in random order and batches must always end on the one with more work.
