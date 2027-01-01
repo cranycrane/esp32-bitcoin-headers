@@ -45,6 +45,24 @@ GENESIS=1 cargo run --release
 Such a build starts from genesis after every restart. A plain `cargo run --release` returns to
 normal.
 
+## Web page
+
+Open `http://` and the address of the board from a phone or a computer in the same network. The
+address is in the log, and on the display for 2 minutes after the start. Many routers also know the
+board as `http://esp32-headers`.
+
+The page shows the block, the price with charts, connected nodes, free memory and the Wi-Fi signal. It
+also changes settings without flashing:
+
+- sound, LED, quiet hours and brightness of the display
+- the Wi-Fi network. If the new one does not work, the board returns to the previous one. The chosen
+  network has priority over `config.rs`, also after flashing. `espflash erase-flash` forgets it,
+  along with everything else.
+
+There is no password, so anybody in your network can use the page. A foreign web page open in your
+browser cannot. Do not make the page reachable from the internet. The connection is plain HTTP, so a
+new Wi-Fi password is protected only by the encryption of your current Wi-Fi.
+
 ## Display (optional)
 
 An SSD1306 OLED module with 128 x 64 pixels and I2C turns the client into a block clock: block
@@ -83,8 +101,8 @@ blinks too, and a buzzer plays two notes:
 | VCC or the middle pin, if it has one | 3V3 |
 
 A passive buzzer plays the notes; an active one only beeps. The LED and the sound are off from 22:00
-to 8:00 Central European Time. Change that in `src/alert.rs`. Both play once after every start as a
-test.
+to 8:00 Central European Time, which can be changed on the web page. Both play once after every start
+as a test.
 
 ## How it finds nodes
 

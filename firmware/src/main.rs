@@ -10,8 +10,11 @@ mod display;
 mod nodes;
 mod price;
 mod screen;
+mod settings;
+mod status;
 mod store;
 mod watch;
+mod web;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -33,6 +36,7 @@ use headers_core::{
 use log::{error, info, warn};
 use nodes::{Nodes, PEERS};
 use screen::State;
+use settings::Network;
 use std::error::Error;
 use std::hint::black_box;
 use std::net::SocketAddr;
@@ -75,6 +79,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let peripherals = Peripherals::take()?;
     let pins = peripherals.pins;
+    let nvs = EspDefaultNvsPartition::take()?;
+    settings::open(nvs.clone())?;
     display::start(display::Wires {
         i2c: peripherals.i2c0,
         sda: pins.gpio21,
@@ -89,22 +95,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     let events = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
     let mut store = Some(Store::open(nvs.clone())?);
     let mut wifi = BlockingWifi::wrap(
         EspWifi::new(peripherals.modem, events.clone(), Some(nvs))?,
         events,
     )?;
-    wifi.set_configuration(&wifi_configuration()?)?;
+    let mut network = settings::network();
+    wifi.set_configuration(&wifi_configuration(&network)?)?;
     wifi.start()?;
     // Power saving would slow the download down.
     wifi.wifi_mut().set_power_save(PowerSaveMode::None)?;
 
     let mut sntp = None;
+    // Keeps the server alive.
+    let mut _web = None;
     loop {
+        if let Some(wanted) = settings::take_wanted_network() {
+            // Let the web page get its answer first.
+            thread::sleep(Duration::from_secs(1));
+            status::lock().online = false;
+            let message = match switch(&mut wifi, &wanted) {
+                Ok(()) => {
+                    network = wanted;
+                    format!("Connected to {}", network.name)
+                }
+                Err(e) => {
+                    warn!("Wi-Fi {} failed ({e}), going back", wanted.name);
+                    let _ = wifi.disconnect();
+                    wifi.set_configuration(&wifi_configuration(&network)?)?;
+                    format!("Could not connect to {}", wanted.name)
+                }
+            };
+            settings::set_wifi_status(&network.name, Some(message));
+        }
         if !wifi.is_connected()? {
-            display::set_state(State::Wifi);
-            info!("Connecting to Wi-Fi {}", config::WIFI_SSID);
+            status::lock().online = false;
+            info!("Connecting to Wi-Fi {}", network.name);
             if let Err(e) = connect(&mut wifi) {
                 warn!("Wi-Fi failed ({e}), will try again");
                 // Cleans up a half-open connection; an error means there is none.
@@ -112,10 +138,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
-            info!(
-                "Connected, address {}",
-                wifi.wifi().sta_netif().get_ip_info()?.ip
-            );
+            settings::set_wifi_status(&network.name, None);
+        }
+        let address = wifi.wifi().sta_netif().get_ip_info()?.ip;
+        let before = {
+            let mut status = status::lock();
+            status.online = true;
+            status.address.replace(address)
+        };
+        if before != Some(address) {
+            info!("Connected, web page at http://{address}");
         }
         if sntp.is_none() {
             sntp = Some(EspSntp::new_default()?);
@@ -126,24 +158,49 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .stack_size(CLIENT_STACK)
                 .spawn(move || run_client(store))?;
             price::start()?;
+            // Without the page, the client still works.
+            match web::start() {
+                Ok(server) => _web = Some(server),
+                Err(e) => error!("No web page: {e}"),
+            }
         }
         thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn wifi_configuration() -> Result<Configuration, Box<dyn Error>> {
-    let auth_method = if config::WIFI_PASSWORD.is_empty() {
+/// Connects to another network and remembers it, but only if it works.
+fn switch(
+    wifi: &mut BlockingWifi<EspWifi<'static>>,
+    network: &Network,
+) -> Result<(), Box<dyn Error>> {
+    info!("Switching to Wi-Fi {}", network.name);
+    // An error means there is nothing to disconnect.
+    let _ = wifi.disconnect();
+    wifi.set_configuration(&wifi_configuration(network)?)?;
+    connect(wifi).or_else(|_| {
+        let _ = wifi.disconnect();
+        connect(wifi)
+    })?;
+    settings::save_network(network)
+}
+
+fn wifi_configuration(network: &Network) -> Result<Configuration, Box<dyn Error>> {
+    let auth_method = if network.password.is_empty() {
         AuthMethod::None
     } else {
         AuthMethod::WPA2Personal // the weakest accepted; WPA3 works too
     };
     Ok(Configuration::Client(ClientConfiguration {
-        ssid: config::WIFI_SSID
+        ssid: network
+            .name
+            .as_str()
             .try_into()
-            .map_err(|_| "config.rs: the Wi-Fi name is too long")?,
-        password: config::WIFI_PASSWORD
+            .map_err(|_| "the Wi-Fi name is too long")?,
+        password: network
+            .password
+            .as_str()
             .try_into()
-            .map_err(|_| "config.rs: the Wi-Fi password is too long")?,
+            .map_err(|_| "the Wi-Fi password is too long")?,
         auth_method,
         ..Default::default()
     }))
@@ -164,7 +221,7 @@ fn run_client(mut store: Store) {
             warn!("Cannot read the saved state: {e}");
         }
     }
-    display::set_chain(&sync);
+    status::set_chain(&sync);
     wait_for_time();
     let mut nodes = Nodes::default();
     if let Err(e) = store.load_nodes(&mut nodes) {
@@ -173,7 +230,7 @@ fn run_client(mut store: Store) {
     loop {
         if let Err(e) = follow_chain(&mut sync, &mut store, &mut nodes) {
             warn!("{e}, starting over");
-            display::set_state(State::Offline);
+            status::set_state(State::Offline);
         }
         if let Err(e) = store.save(&sync) {
             error!("Cannot save the state: {e}");
@@ -202,7 +259,7 @@ fn follow_chain(
 ) -> Result<(), Box<dyn Error>> {
     let before = sync.chain().height();
     info!("Starting at height {before}");
-    display::set_state(State::Syncing);
+    status::set_state(State::Syncing);
     let mut connected = Vec::new();
     nodes.connect(sync, &mut connected);
     if connected.is_empty() {
@@ -217,7 +274,7 @@ fn follow_chain(
     store.save(sync)?;
 
     info!("Waiting for new blocks");
-    display::set_state(State::Live);
+    status::set_state(State::Live);
     if sync.chain().height() > before {
         announce();
     }
@@ -225,7 +282,7 @@ fn follow_chain(
 }
 
 fn announce() {
-    display::new_block();
+    status::lock().announce_block();
     alert::new_block();
 }
 
@@ -239,7 +296,7 @@ fn sync_with(address: SocketAddr, sync: &mut Sync) -> Result<Connection, Box<dyn
     loop {
         let summary = connection.next_headers(sync)?;
         received += summary.received as u32;
-        display::set_chain(sync);
+        status::set_chain(sync);
         if let Some(r) = summary.reorg {
             warn!(
                 "{address}: better chain, reorg after height {}",

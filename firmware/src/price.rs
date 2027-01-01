@@ -1,6 +1,6 @@
 //! Bitcoin price and its history from Coinbase. Unlike everything else on the
 //! display, they cannot be verified: the price is not in the block chain.
-use crate::{candles::Candles, display, screen::Charts};
+use crate::{candles::Candles, screen::Charts, status};
 use embedded_svc::http::client::Client;
 use esp_idf_svc::http::client::{Configuration, EspHttpConnection};
 use esp_idf_svc::sys::esp_crt_bundle_attach;
@@ -24,7 +24,7 @@ pub fn start() -> Result<(), Box<dyn Error>> {
         loop {
             match fetch() {
                 Ok((usd, czk)) => {
-                    display::set_price(usd, czk);
+                    status::lock().set_price(usd, czk);
                     if working != Some(true) {
                         info!("Price {usd} USD, {czk} CZK");
                     }
@@ -41,7 +41,7 @@ pub fn start() -> Result<(), Box<dyn Error>> {
             if let (Some(now), true) = (unix_time(), Instant::now() >= next_charts) {
                 let wait = match fetch_charts(now) {
                     Ok(charts) => {
-                        display::set_charts(charts);
+                        status::lock().set_charts(charts);
                         UPDATE_CHARTS_EVERY
                     }
                     Err(e) => {

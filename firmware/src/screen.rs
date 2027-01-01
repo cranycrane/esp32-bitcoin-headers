@@ -13,12 +13,15 @@ use embedded_graphics::{
     text::{Alignment, Baseline, Text, TextStyleBuilder},
     Drawable, Pixel,
 };
+use std::net::Ipv4Addr;
 
 const WIDTH: i32 = 128;
 /// How many seconds the logo stays after the start.
 const LOGO_SECONDS: u32 = 3;
 /// A coin of 64 x 64 pixels, one bit each. The Bitcoin logo is in the public domain.
 static LOGO: &[u8; 512] = include_bytes!("../assets/bitcoin.raw");
+/// How many seconds the address stays after the start.
+const ADDRESS_SECONDS: u32 = 120;
 /// Seconds before the page changes.
 const PAGE_SECONDS: u32 = 8;
 const HALVING_INTERVAL: u32 = 210_000;
@@ -49,6 +52,8 @@ pub struct View {
     pub epoch_start: u32,
     /// Dollars and crowns for one bitcoin, if recent.
     pub price: Option<(u32, u32)>,
+    /// Address of the board, for the web page.
+    pub address: Option<Ipv4Addr>,
     /// A block has just arrived, so show it and nothing else.
     pub new_block: bool,
 }
@@ -156,10 +161,10 @@ where
         return Ok(());
     }
 
-    let bottom = if page == Page::Halving {
-        halving(view.height)
-    } else {
-        difficulty(view)
+    let bottom = match view.address {
+        Some(address) if uptime < ADDRESS_SECONDS => format!("web {address}"),
+        _ if page == Page::Halving => halving(view.height),
+        _ => difficulty(view),
     };
     line(&bottom, WIDTH / 2, 54, Alignment::Center)?;
     large(target, &view.height.to_string(), uptime)

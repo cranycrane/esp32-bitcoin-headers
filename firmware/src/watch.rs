@@ -2,7 +2,7 @@
 //! and only all of them together could hide one.
 use crate::nodes::{Node, Nodes, PEERS};
 use crate::store::Store;
-use crate::{announce, display, log_memory, Sync};
+use crate::{announce, log_memory, status, Sync};
 use headers_core::{ConnectionError, Event, Summary};
 use log::{info, warn};
 use std::error::Error;
@@ -55,7 +55,7 @@ pub fn watch(
                         last_block = Instant::now();
                         confirmations = 1;
                         info!("New block {} {}", sync.chain().height(), sync.chain().tip());
-                        display::set_chain(sync);
+                        status::set_chain(sync);
                         announce();
                         log_memory();
                     } else if summary.received > 0 {
@@ -71,6 +71,7 @@ pub fn watch(
         }
 
         connected.retain(|n| !n.is_dead());
+        show_nodes(&connected);
         if connected.is_empty() {
             return Err("All nodes are gone".into());
         }
@@ -92,6 +93,15 @@ pub fn watch(
             last_save = Instant::now();
             store.save(sync)?;
         }
+    }
+}
+
+/// Tells the web page who is connected.
+fn show_nodes(connected: &[Node]) {
+    let mut status = status::lock();
+    let addresses = connected.iter().map(|n| n.address);
+    if !addresses.clone().eq(status.nodes.iter().copied()) {
+        status.nodes = addresses.collect();
     }
 }
 

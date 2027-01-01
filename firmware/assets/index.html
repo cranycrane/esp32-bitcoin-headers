@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101114">
+<title>Bitcoin node watch</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='8' fill='%23f7931a'/></svg>">
+<style>
+:root { color-scheme: dark; --bg: #101114; --line: #2c2f36; --text: #f1efe9; --dim: #a3a7b0; --accent: #f7931a; --up: #4cc38a; --down: #ff7a70; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+main { max-width: 44rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+section { padding: 1.5rem 0; border-top: 1px solid var(--line); }
+header { display: flex; justify-content: space-between; gap: 1rem; padding-bottom: 1.25rem; color: var(--dim); }
+h1, h2 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--text); }
+h2 { margin-bottom: .75rem; }
+p { margin: 0; }
+.dim { color: var(--dim); }
+#state::before { content: ""; display: inline-block; width: .6em; height: .6em; margin-right: .5em; border-radius: 50%; background: var(--accent); }
+#state.live::before { background: var(--up); }
+#state.offline::before, #state.lost::before { background: var(--down); }
+.big { font-size: clamp(3rem, 17vw, 6rem); font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+.hash { font: .8rem/1.5 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; margin-top: .75rem; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; }
+.price { font-size: 2rem; font-weight: 700; line-height: 1.2; }
+.up { color: var(--up); } .down { color: var(--down); }
+svg { display: block; width: 100%; height: 11rem; margin: 1rem 0 .5rem; touch-action: pan-y; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1.5rem; margin: 0; }
+dt { color: var(--dim); } dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+button, input, select { font: inherit; color: inherit; background: transparent; border: 1px solid #737985; border-radius: .4rem; padding: .5rem .8rem; min-height: 2.75rem; }
+select { background: var(--bg); }
+button { cursor: pointer; }
+button:hover { border-color: var(--text); }
+button[aria-pressed=true], button.main { background: var(--accent); border-color: var(--accent); color: #101114; font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.buttons { display: flex; gap: .5rem; }
+label.check { display: flex; align-items: center; gap: .75rem; min-height: 2.75rem; }
+.check input { width: 1.25rem; height: 1.25rem; min-height: 0; accent-color: var(--accent); }
+.field { display: block; margin-bottom: .75rem; }
+.field input { display: block; width: 100%; margin-top: .25rem; }
+.quiet { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0 1rem; }
+.note { min-height: 1.5rem; margin-top: .75rem; color: var(--dim); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Bitcoin node watch</h1><p id="state" role="status">loading</p></header>
+
+<section aria-label="Block">
+  <p class="row"><span>Block</span><span class="dim" id="age"></span></p>
+  <p class="big" id="height">–</p>
+  <p class="hash" id="tip"></p>
+</section>
+
+<section aria-label="Price">
+  <div class="row">
+    <p><span class="price" id="usd">No price</span><br><span class="dim" id="czk"></span></p>
+    <div class="buttons"><button id="day" aria-pressed="true">24 hours</button><button id="week" aria-pressed="false">7 days</button></div>
+  </div>
+  <div id="chart" hidden>
+    <svg id="svg" viewBox="0 0 600 180" preserveAspectRatio="none" role="img" aria-labelledby="change">
+      <line id="base" x1="0" x2="600" stroke="#737985" stroke-dasharray="2 6" vector-effect="non-scaling-stroke"/>
+      <path id="path" fill="none" stroke="#f7931a" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      <line id="cursor" y1="0" y2="180" stroke="#f1efe9" vector-effect="non-scaling-stroke" visibility="hidden"/>
+    </svg>
+    <p class="row"><span id="change"></span><span class="dim" id="range"></span></p>
+  </div>
+  <p class="dim">Price from Coinbase. It cannot be verified like the blocks.</p>
+  <p class="dim" id="nochart">The chart appears when the board has the price history.</p>
+</section>
+
+<section>
+  <h2>Network</h2>
+  <dl>
+    <dt>Halving</dt><dd id="halving"></dd>
+    <dt>Difficulty change</dt><dd id="difficulty"></dd>
+    <dt>Connected nodes</dt><dd id="nodes"></dd>
+  </dl>
+</section>
+
+<section>
+  <h2>Board</h2>
+  <dl>
+    <dt>Running for</dt><dd id="uptime"></dd>
+    <dt>Free memory</dt><dd id="ram"></dd>
+    <dt>Wi-Fi</dt><dd id="wifi"></dd>
+  </dl>
+</section>
+
+<section>
+  <h2>New block alert and display</h2>
+  <form id="settings">
+    <label class="check"><input type="checkbox" id="sound">Play a sound</label>
+    <label class="check"><input type="checkbox" id="light">Blink the LED</label>
+    <label class="check"><input type="checkbox" id="bright">Full display brightness</label>
+    <div class="quiet"><label for="from">No sound or LED from</label><select id="from"></select><label for="until">until</label><select id="until"></select><span class="dim">Central European Time</span></div>
+    <div class="buttons"><button class="main">Save</button><button type="button" id="test">Test the alert</button></div>
+    <p class="note" id="settingsnote" role="status"></p>
+  </form>
+</section>
+
+<section>
+  <h2>Change Wi-Fi</h2>
+  <form id="network">
+    <label class="field">Network name (2.4 GHz)<input id="name" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field">Password<input id="password" type="password" maxlength="63" autocomplete="off"></label>
+    <button class="main">Connect</button>
+    <p class="note" id="wifinote" role="status">If it does not work, the board returns to the current network.</p>
+  </form>
+</section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const number = n => n.toLocaleString("en-US");
+const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+let status, charts = {day: [], week: []}, period = "day", edited = false, lastUsd, lastMessage = "";
+
+function duration(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+
+async function call(path, body) {
+  const options = body === undefined ? {} : {method: "POST", body, headers: {"X-Headers-Page": "1", "Content-Type": "text/plain"}};
+  const answer = await fetch("/api/" + path, {...options, signal: AbortSignal.timeout(8000)});
+  if (!answer.ok) throw new Error(await answer.text());
+  return answer.json();
+}
+
+function difficulty(s) {
+  const mined = s.height % 2016, left = 2016 - mined, elapsed = s.tip_time - s.epoch_start;
+  if (mined < 72 || elapsed <= 0) return `in ${number(left)} blocks`;
+  const change = Math.min(300, Math.max(-75, (mined * 600 / elapsed - 1) * 100));
+  return `about ${change < 0 ? "−" : "+"}${Math.abs(change).toFixed(1)}% in ${number(left)} blocks`;
+}
+
+function show(s) {
+  const states = {wifi: "connecting to Wi-Fi", syncing: "syncing", live: "live", offline: "no nodes"};
+  $("state").className = s.state;
+  set("state", states[s.state]);
+  if (s.height) {
+    set("height", String(s.height));
+    set("tip", s.tip);
+    set("age", s.now ? (s.now - s.tip_time < 60 ? "just now" : duration(s.now - s.tip_time) + " ago") : "");
+    set("halving", `in ${number(210000 - s.height % 210000)} blocks`);
+    set("difficulty", difficulty(s));
+  }
+  set("usd", s.usd ? "$" + number(s.usd) : "No price");
+  set("czk", s.czk ? number(s.czk) + " CZK" : "");
+  set("nodes", s.nodes.join(", ") || "none");
+  set("uptime", duration(s.uptime));
+  set("ram", `${Math.round(s.ram_free / 1024)} KB, lowest ${Math.round(s.ram_lowest / 1024)} KB`);
+  set("wifi", s.network + (s.signal === null ? "" : `, ${s.signal} dBm`));
+  if (s.message !== lastMessage) { lastMessage = s.message; set("wifinote", s.message); }
+  if (!edited) {
+    ["sound", "light", "bright"].forEach((id, i) => $(id).checked = s.settings[i] === 1);
+    $("from").value = s.settings[3];
+    $("until").value = s.settings[4];
+  }
+  if (s.usd !== lastUsd) { lastUsd = s.usd; draw(); }
+}
+
+function values() {
+  const v = charts[period].slice();
+  // The history is up to 15 minutes old, the current price is not.
+  if (v.length && lastUsd) v[v.length - 1] = lastUsd;
+  return v;
+}
+
+function draw(at) {
+  const v = values();
+  $("chart").hidden = v.length < 2;
+  $("nochart").hidden = v.length >= 2;
+  if (v.length < 2) return;
+  const low = Math.min(...v), high = Math.max(...v), last = v.length - 1;
+  const x = i => i * 600 / last, y = p => high === low ? 90 : 172 - (p - low) / (high - low) * 164;
+  $("path").setAttribute("d", "M" + v.map((p, i) => x(i).toFixed(1) + " " + y(p).toFixed(1)).join("L"));
+  $("base").setAttribute("y1", y(v[0]));
+  $("base").setAttribute("y2", y(v[0]));
+  const i = at === undefined ? last : Math.round(at * last);
+  const cursor = $("cursor");
+  cursor.setAttribute("visibility", at === undefined ? "hidden" : "visible");
+  cursor.setAttribute("x1", x(i));
+  cursor.setAttribute("x2", x(i));
+  const change = (v[i] / v[0] - 1) * 100;
+  $("change").className = change < 0 ? "down" : "up";
+  const percent = `${change < 0 ? "−" : "+"}${Math.abs(change).toFixed(1)}%`;
+  if (at === undefined) {
+    set("change", `${percent} in ${period === "day" ? "24 hours" : "7 days"}`);
+    set("range", `$${number(low)} to $${number(high)}`);
+  } else {
+    const time = new Date(Date.now() - (last - i) * (period === "day" ? 900 : 3600) * 1000);
+    set("change", percent);
+    set("range", `$${number(v[i])}, ${time.toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"})}`);
+  }
+}
+
+const svg = $("svg");
+svg.addEventListener("pointermove", e => {
+  const box = svg.getBoundingClientRect();
+  draw(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)));
+});
+for (const name of ["pointerleave", "pointercancel"]) svg.addEventListener(name, () => draw());
+for (const id of ["day", "week"]) $(id).addEventListener("click", () => {
+  period = id;
+  for (const other of ["day", "week"]) $(other).setAttribute("aria-pressed", other === id);
+  draw();
+});
+
+for (const id of ["from", "until"]) for (let h = 0; h < 24; h++) $(id).add(new Option(`${h}:00`, h));
+$("settings").addEventListener("input", () => { edited = true; set("settingsnote", ""); });
+$("settings").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = [+$("sound").checked, +$("light").checked, +$("bright").checked, $("from").value, $("until").value].join(" ");
+  try { await call("settings", body); set("settingsnote", "Saved"); await refresh(); edited = false; }
+  catch (error) { set("settingsnote", "Not saved: " + error.message); }
+});
+$("test").addEventListener("click", async () => {
+  try { await call("test", ""); set("settingsnote", edited ? "Playing with the last saved settings" : "Playing now"); }
+  catch (error) { set("settingsnote", "Failed: " + error.message); }
+});
+$("network").addEventListener("submit", async e => {
+  e.preventDefault();
+  const button = e.submitter;
+  button.disabled = true;
+  try {
+    await call("wifi", $("name").value + "\n" + $("password").value);
+    $("password").value = "";
+    set("wifinote", "Connecting. In the new network, the board has a new address. The display shows it for 2 minutes after a restart.");
+  } catch (error) { set("wifinote", "Failed: " + error.message); }
+  button.disabled = false;
+});
+
+async function refresh() {
+  try { status = await call("status"); show(status); }
+  catch { $("state").className = "lost"; set("state", "board not reachable"); }
+}
+async function refreshCharts() {
+  try { charts = await call("charts"); draw(); } catch {}
+  setTimeout(refreshCharts, charts.day.length ? 300000 : 15000);
+}
+(async function loop() {
+  if (!document.hidden) await refresh();
+  setTimeout(loop, 5000);
+})();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+refreshCharts();
+</script>
+</body>
+</html>

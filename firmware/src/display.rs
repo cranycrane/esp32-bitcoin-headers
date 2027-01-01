@@ -1,6 +1,6 @@
 //! SSD1306 OLED display on I2C. Optional: without it, the client works the same.
-use crate::screen::{draw, Charts, State, View};
-use crate::Sync;
+use crate::screen::draw;
+use crate::{settings, status};
 use esp_idf_svc::hal::{
     delay::TickType,
     gpio::{Gpio21, Gpio22, InputPin, PinDriver, Pull},
@@ -16,7 +16,6 @@ use ssd1306::{
 };
 use std::error::Error;
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,74 +23,6 @@ use std::time::{Duration, Instant};
 const ADDRESSES: [u8; 2] = [0x3c, 0x3d];
 const STACK: usize = 8 * 1024;
 const RETRY: Duration = Duration::from_secs(3);
-
-/// An older price would only mislead.
-const PRICE_VALID: Duration = Duration::from_secs(10 * 60);
-const CHARTS_VALID: Duration = Duration::from_secs(60 * 60);
-/// How long a new block blinks.
-const NEW_BLOCK: Duration = Duration::from_secs(6);
-
-static PRICE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
-static CHARTS: Mutex<Charts> = Mutex::new(Charts {
-    day: Vec::new(),
-    week: Vec::new(),
-});
-static CHARTS_TIME: Mutex<Option<Instant>> = Mutex::new(None);
-static BLOCK_TIME: Mutex<Option<Instant>> = Mutex::new(None);
-static VIEW: Mutex<View> = Mutex::new(View {
-    state: State::Wifi,
-    height: 0,
-    tip_time: 0,
-    epoch_start: 0,
-    price: None,
-    new_block: false,
-});
-
-fn lock<T>(value: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub fn set_state(state: State) {
-    lock(&VIEW).state = state;
-}
-
-pub fn set_price(usd: u32, czk: u32) {
-    lock(&VIEW).price = Some((usd, czk));
-    *lock(&PRICE_TIME) = Some(Instant::now());
-}
-
-pub fn set_charts(charts: Charts) {
-    *lock(&CHARTS) = charts;
-    *lock(&CHARTS_TIME) = Some(Instant::now());
-}
-
-/// Makes the display blink for a few seconds.
-pub fn new_block() {
-    *lock(&BLOCK_TIME) = Some(Instant::now());
-}
-
-fn is_recent(time: Option<Instant>, limit: Duration) -> bool {
-    time.is_some_and(|t| t.elapsed() < limit)
-}
-
-/// What to show now, without things that are too old.
-fn current_view() -> View {
-    let mut view = *lock(&VIEW);
-    if !is_recent(*lock(&PRICE_TIME), PRICE_VALID) {
-        view.price = None;
-    }
-    view.new_block = is_recent(*lock(&BLOCK_TIME), NEW_BLOCK);
-    view
-}
-
-/// Shows the current tip.
-pub fn set_chain(sync: &Sync) {
-    let chain = sync.chain();
-    let mut view = lock(&VIEW);
-    view.height = chain.height();
-    view.tip_time = chain.tip_time();
-    view.epoch_start = chain.epoch_start_time();
-}
 
 /// Where the display is connected.
 pub struct Wires {
@@ -210,36 +141,37 @@ fn run(i2c: &mut I2cDriver, address: u8) -> impl std::fmt::Debug {
     let interface = I2CDisplayInterface::new_custom_address(i2c, address);
     let mut display = Ssd1306::new(interface, DisplaySize128x64, DisplayRotation::Rotate0)
         .into_buffered_graphics_mode();
-    // Full brightness is not needed indoors and wears the display out.
-    if let Err(e) = display
-        .init()
-        .and_then(|()| display.set_brightness(Brightness::DIM))
-    {
+    if let Err(e) = display.init() {
         return e;
     }
     let started = Instant::now();
     let mut inverted = false;
+    let mut bright = None;
     loop {
-        let view = current_view();
         display.clear_buffer();
-        let mut charts = lock(&CHARTS);
-        if !is_recent(*lock(&CHARTS_TIME), CHARTS_VALID) {
-            charts.day.clear();
-            charts.week.clear();
-        }
-        let drawn = draw(
-            &mut display,
-            &view,
-            &charts,
-            unix_time(),
-            started.elapsed().as_secs() as u32,
-        );
-        drop(charts);
-        inverted = view.new_block && !inverted;
-        if let Err(e) = drawn
+        let uptime = started.elapsed().as_secs() as u32;
+        // The lock must not wait for the slow wires, so it ends before `flush`.
+        let (drawn, new_block) = {
+            let status = status::lock();
+            let view = status.view();
+            let drawn = draw(&mut display, &view, status.charts(), unix_time(), uptime);
+            (drawn, view.new_block)
+        };
+        inverted = new_block && !inverted;
+        let mut shown = drawn
             .and_then(|()| display.flush())
-            .and_then(|()| display.set_invert(inverted))
-        {
+            .and_then(|()| display.set_invert(inverted));
+        let wanted = settings::get().bright;
+        if shown.is_ok() && bright != Some(wanted) {
+            // Full brightness is rarely needed indoors and wears the display out.
+            shown = display.set_brightness(if wanted {
+                Brightness::BRIGHTEST
+            } else {
+                Brightness::DIM
+            });
+            bright = Some(wanted);
+        }
+        if let Err(e) = shown {
             return e;
         }
         thread::sleep(Duration::from_secs(1));

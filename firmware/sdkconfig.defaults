@@ -24,5 +24,8 @@ CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
 # Use more than one address from each DNS seed.
 CONFIG_LWIP_DNS_MAX_HOST_IP=4
 
+# Three nodes, the price server, time, and 7 for the web page and its server.
+CONFIG_LWIP_MAX_SOCKETS=16
+
 # The name you will see in your router.
 CONFIG_LWIP_LOCAL_HOSTNAME="esp32-headers"
