@@ -34,6 +34,8 @@ const BUFFER: usize = 2 * 1460;
 #[derive(Debug)]
 pub enum ConnectionError {
     Io(io::Error),
+    /// No connection or no data in time.
+    Timeout,
     Peer(PeerError),
     /// The peer closed the connection.
     Closed,
@@ -43,6 +45,7 @@ impl fmt::Display for ConnectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ConnectionError::Io(e) => e.fmt(f),
+            ConnectionError::Timeout => f.write_str("timed out"),
             ConnectionError::Peer(e) => write!(f, "{e:?}"),
             ConnectionError::Closed => f.write_str("closed by peer"),
         }
@@ -53,7 +56,11 @@ impl std::error::Error for ConnectionError {}
 
 impl From<io::Error> for ConnectionError {
     fn from(e: io::Error) -> Self {
-        ConnectionError::Io(e)
+        match e.kind() {
+            // A socket timeout is reported as either of these, depending on the system.
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => ConnectionError::Timeout,
+            _ => ConnectionError::Io(e),
+        }
     }
 }
 
@@ -65,6 +72,7 @@ pub struct Connection {
     /// Unread part of `buffer`.
     unread: core::ops::Range<usize>,
     busy: Duration,
+    deadline: Option<Instant>,
 }
 
 impl Connection {
@@ -78,6 +86,7 @@ impl Connection {
             buffer: vec![0; BUFFER].into(),
             unread: 0..0,
             busy: Duration::ZERO,
+            deadline: None,
         };
         connection.set_timeout(Duration::from_secs(20))?;
         Ok(connection)
@@ -89,6 +98,12 @@ impl Connection {
         self.stream.set_read_timeout(Some(timeout))?;
         self.stream.set_write_timeout(Some(timeout))?;
         Ok(())
+    }
+
+    /// Makes [`next_headers`](Self::next_headers) time out after this moment even if
+    /// the peer keeps sending other messages. Checked whenever something arrives.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
     }
 
     /// Time spent on processing, without waiting for the network.
@@ -114,6 +129,9 @@ impl Connection {
                 Some(Event::Headers(summary)) => return Ok(summary),
                 Some(Event::Connected) => continue,
                 None => {}
+            }
+            if self.deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(ConnectionError::Timeout);
             }
             let n = self.stream.read(&mut self.buffer)?;
             if n == 0 {
