@@ -7,6 +7,7 @@ mod candles;
 #[allow(dead_code)]
 mod config;
 mod display;
+mod measure;
 mod nodes;
 mod price;
 mod screen;
@@ -156,7 +157,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         if let Some(store) = store.take() {
             thread::Builder::new()
                 .stack_size(CLIENT_STACK)
-                .spawn(move || run_client(store))?;
+                .spawn(move || {
+                    if measure::ENABLED {
+                        measure::run()
+                    } else {
+                        run_client(store)
+                    }
+                })?;
+            if measure::ENABLED {
+                // Nothing else may use the network.
+                continue;
+            }
             price::start()?;
             // Without the page, the client still works.
             match web::start() {
