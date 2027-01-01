@@ -10,6 +10,7 @@ mod nodes;
 mod price;
 mod screen;
 mod store;
+mod watch;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -24,8 +25,8 @@ use esp_idf_svc::wifi::{
     AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi, PowerSaveMode,
 };
 use headers_core::{
-    unix_time, Connection, Event, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET,
-    MAINNET_CHECKPOINT, MAINNET_GENESIS,
+    unix_time, Connection, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET, MAINNET_CHECKPOINT,
+    MAINNET_GENESIS,
 };
 use log::{error, info, warn};
 use nodes::{Nodes, PEERS};
@@ -37,6 +38,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use store::Store;
+use watch::watch;
 
 type Sync = Syncer<SoftSha>;
 
@@ -44,12 +46,6 @@ type Sync = Syncer<SoftSha>;
 /// whole history.
 const FROM_GENESIS: bool = option_env!("GENESIS").is_some();
 const CLIENT_STACK: usize = 12 * 1024;
-/// Nodes ping every 2 minutes, so a longer silence means a dead connection.
-const WATCH_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-/// After this long without a new block, ask other nodes whether there is one.
-const STALE_AFTER: Duration = Duration::from_secs(30 * 60);
-/// Flash wears out, so do not write it after every block.
-const SAVE_EVERY: Duration = Duration::from_secs(60 * 60);
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
 /// In a `static`, so that the 12 KB never pass through a stack.
@@ -188,8 +184,7 @@ fn wait_for_time() {
     warn!("No time from NTP yet, continuing without it");
 }
 
-/// Compares several nodes, then waits for new blocks from one of them. The others
-/// stay connected as a reserve.
+/// Compares several nodes, then waits for new blocks from all of them.
 fn follow_chain(
     sync: &mut Sync,
     store: &mut Store,
@@ -198,18 +193,16 @@ fn follow_chain(
     let before = sync.chain().height();
     info!("Starting at height {before}");
     display::set_state(State::Syncing);
-    let mut connections = nodes.connect(sync);
-    if connections.is_empty() {
+    let mut connected = Vec::new();
+    nodes.connect(sync, &mut connected);
+    if connected.is_empty() {
         return Err("No node could be used".into());
     }
 
     let chain = sync.chain();
     info!("Height {}, tip {}", chain.height(), chain.tip());
     info!("Work {:x}", chain.chain_work());
-    info!(
-        "{} of {PEERS} nodes have no better chain",
-        connections.len()
-    );
+    info!("{} of {PEERS} nodes have no better chain", connected.len());
     log_memory();
     store.save(sync)?;
 
@@ -218,62 +211,12 @@ fn follow_chain(
     if sync.chain().height() > before {
         announce();
     }
-    let mut result = Ok(());
-    while let Some(connection) = connections.pop() {
-        result = watch(connection, sync, store, nodes);
-        if let (Err(e), false) = (&result, connections.is_empty()) {
-            warn!("{e}, {} nodes in reserve", connections.len());
-        }
-    }
-    result
+    watch(connected, sync, store, nodes)
 }
 
 fn announce() {
     display::new_block();
     alert::new_block();
-}
-
-/// Follows new blocks from one node until the connection fails.
-fn watch(
-    mut connection: Connection,
-    sync: &mut Sync,
-    store: &mut Store,
-    nodes: &mut Nodes,
-) -> Result<(), Box<dyn Error>> {
-    connection.set_timeout(WATCH_TIMEOUT)?;
-    connection.set_deadline(Some(Instant::now() + STALE_AFTER));
-    // Only now: answers waiting in the reserve connections would use up the Wi-Fi
-    // receive buffers and stop all traffic.
-    connection.request_addresses();
-    let mut saved = Instant::now();
-    loop {
-        let summary = match connection.next_event(sync)? {
-            Event::Headers(summary) => summary,
-            Event::Addresses => {
-                nodes.learn(connection.addresses());
-                store.save_nodes(nodes)?;
-                continue;
-            }
-            Event::Connected => continue,
-        };
-        if let Some(r) = summary.reorg {
-            warn!(
-                "Reorg after height {}, dropped {}",
-                r.fork_height, r.old_tip
-            );
-        }
-        if summary.added > 0 {
-            info!("New block {} {}", sync.chain().height(), sync.chain().tip());
-            display::set_chain(sync);
-            announce();
-            log_memory();
-            connection.set_deadline(Some(Instant::now() + STALE_AFTER));
-        }
-        if saved.elapsed() >= SAVE_EVERY {
-            saved = Instant::now();
-            store.save(sync)?;
-        }
-    }
 }
 
 /// Brings the state up to what the node offers and returns the open connection.

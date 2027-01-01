@@ -94,6 +94,13 @@ test.
 
 The three nodes it compares are always from different networks.
 
+## How it notices new blocks
+
+It listens to all three nodes at once, and the first one to announce a block wins, usually within
+seconds. The log shows how many nodes have announced it. A node that closes the connection or is
+silent for 3 minutes is replaced. After 30 minutes without a block, one node is exchanged for another,
+in case the current ones are hiding something.
+
 ## Tuning
 
 The log shows the numbers to optimize: time per hash, headers per second, computing time per header,

@@ -7,6 +7,7 @@ use headers_core::{
 };
 use log::{info, warn};
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::time::Instant;
 
 /// How many nodes must have no better chain. A single one could hide new blocks.
 pub const PEERS: usize = 3;
@@ -21,26 +22,42 @@ pub struct Nodes {
     pub book: AddressBook,
 }
 
+/// A connected node.
+pub struct Node {
+    pub address: Ipv4Addr,
+    pub connection: Connection,
+    /// When it last sent anything.
+    pub heard: Instant,
+    /// The connection is broken and waits for removal.
+    pub failed: bool,
+}
+
 /// One round of connecting.
 struct Attempt<'a> {
     sync: &'a mut Sync,
-    good: Vec<Ipv4Addr>,
+    connected: &'a mut Vec<Node>,
     failed: Vec<Ipv4Addr>,
-    connections: Vec<Connection>,
 }
 
 impl Attempt<'_> {
     /// Returns false if there was no reason to try the address at all.
     fn connect(&mut self, address: Ipv4Addr) -> bool {
         // Nodes in one network may belong to one person and lie together.
-        if self.failed.contains(&address) || self.good.iter().any(|&g| same_network(g, address)) {
+        if self.failed.contains(&address)
+            || self
+                .connected
+                .iter()
+                .any(|n| same_network(n.address, address))
+        {
             return false;
         }
         match sync_with((address, MAINNET.port).into(), self.sync) {
-            Ok(connection) => {
-                self.good.push(address);
-                self.connections.push(connection);
-            }
+            Ok(connection) => self.connected.push(Node {
+                address,
+                connection,
+                heard: Instant::now(),
+                failed: false,
+            }),
             Err(e) => {
                 warn!("{address}: {e}");
                 self.failed.push(address);
@@ -54,7 +71,7 @@ impl Attempt<'_> {
         let start = random_index(addresses.len());
         let mut tries = 0;
         for &address in addresses[start..].iter().chain(&addresses[..start]) {
-            if self.good.len() >= wanted || tries == BOOK_TRIES {
+            if self.connected.len() >= wanted || tries == BOOK_TRIES {
                 return;
             }
             tries += self.connect(address) as usize;
@@ -67,7 +84,7 @@ impl Attempt<'_> {
         let mut failed_lookups = 0;
         for i in 0..MAINNET_SEEDS.len() {
             // Without DNS, each lookup takes 14 seconds.
-            if self.good.len() >= PEERS || failed_lookups == 2 {
+            if self.connected.len() >= PEERS || failed_lookups == 2 {
                 return;
             }
             let seed = MAINNET_SEEDS[(start + i) % MAINNET_SEEDS.len()];
@@ -79,7 +96,7 @@ impl Attempt<'_> {
                     continue;
                 }
             };
-            let before = self.good.len();
+            let before = self.connected.len();
             for address in found {
                 match address.ip() {
                     ip if !is_public(ip) => {
@@ -90,7 +107,7 @@ impl Attempt<'_> {
                     }
                     IpAddr::V6(_) => {}
                 }
-                if self.good.len() > before {
+                if self.connected.len() > before {
                     break;
                 }
             }
@@ -99,43 +116,40 @@ impl Attempt<'_> {
 }
 
 impl Nodes {
-    /// Syncs with up to `PEERS` nodes and returns the open connections.
+    /// Syncs with new nodes until `PEERS` are connected, or until there is nothing
+    /// more to try.
     ///
     /// Nodes we already know fill all places but one. The last one is for a node
     /// from DNS, because a group of liars could recommend only each other.
-    pub fn connect(&mut self, sync: &mut Sync) -> Vec<Connection> {
+    pub fn connect(&mut self, sync: &mut Sync, connected: &mut Vec<Node>) {
+        let before = connected.len();
         let mut attempt = Attempt {
             sync,
-            good: Vec::new(),
+            connected,
             failed: Vec::new(),
-            connections: Vec::new(),
         };
         attempt.connect_any(&self.good, PEERS - 1);
         attempt.connect_any(self.book.as_slice(), PEERS - 1);
         attempt.connect_from_dns();
         attempt.connect_any(self.book.as_slice(), PEERS);
-        if attempt.good.is_empty() {
+        if attempt.connected.is_empty() {
             warn!("Using the built-in list of nodes");
             attempt.connect_any(&MAINNET_FIXED_NODES, PEERS);
         }
 
-        let Attempt {
-            good,
-            failed,
-            connections,
-            ..
-        } = attempt;
         // If nothing worked, the network is probably down and the nodes are fine.
-        if !good.is_empty() {
+        let Attempt {
+            connected, failed, ..
+        } = attempt;
+        if connected.len() > before {
             for address in failed {
                 self.book.remove(address);
             }
-            for &address in &good {
-                self.book.insert(address, random());
+            for node in connected.iter() {
+                self.book.insert(node.address, random());
             }
-            self.good = good;
+            self.good = connected.iter().map(|n| n.address).collect();
         }
-        connections
     }
 
     /// Stores what a node told us about others.
