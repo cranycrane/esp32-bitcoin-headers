@@ -155,11 +155,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         // `take` makes sure the client starts only once.
         if let Some(store) = store.take() {
+            let router = wifi.wifi().sta_netif().get_ip_info()?.subnet.gateway;
             thread::Builder::new()
                 .stack_size(CLIENT_STACK)
                 .spawn(move || {
                     if measure::ENABLED {
-                        measure::run()
+                        measure::run(router)
                     } else {
                         run_client(store)
                     }

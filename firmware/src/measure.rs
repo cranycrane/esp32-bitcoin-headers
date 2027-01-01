@@ -2,8 +2,10 @@
 //! `FILTERS=1 cargo run --release` runs it instead of the normal program.
 use crate::screen::State;
 use crate::{status, Sync, SYNC};
+use esp_idf_svc::ping::{self, EspPing, Reply};
 use esp_idf_svc::sys::{
-    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_random, uxTaskGetStackHighWaterMark,
+    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_random,
+    uxTaskGetStackHighWaterMark, EspError,
 };
 use headers_core::{
     is_public, BlockHash, Connection, Event, FilterScanner, MAINNET, MAINNET_CHECKPOINT,
@@ -23,14 +25,17 @@ pub const ENABLED: bool = option_env!("FILTERS").is_some();
 const NODES: usize = 3;
 /// Ordinary nodes to ask for nodes with filters.
 const HELPERS: usize = 5;
-/// Filters from each node, about 6 MB.
-const COUNT: u32 = 300;
+/// Filters from each node, about 3 MB.
+const COUNT: u32 = 150;
 /// A node that is slower to answer is too far away.
 const LATENCY_MAX: Duration = Duration::from_millis(800);
 /// Size of the imagined wallet.
 const SCRIPTS: u32 = 1000;
 
-pub fn run() {
+pub fn run(router: Ipv4Addr) {
+    if let Err(e) = measure_wifi(router) {
+        warn!("Ping failed: {e}");
+    }
     let mut sync = SYNC.lock().unwrap_or_else(PoisonError::into_inner);
     status::set_state(State::Syncing);
     let mut addresses = from_dns(&MAINNET_FILTER_SEEDS);
@@ -74,6 +79,30 @@ pub fn run() {
     }
     info!("Done. Flash the board without FILTERS to go back.");
     status::set_state(State::Live);
+}
+
+/// Large pings to the router show how many packets Wi-Fi alone loses.
+fn measure_wifi(router: Ipv4Addr) -> Result<(), EspError> {
+    let pings = ping::Configuration {
+        count: 200,
+        interval: Duration::from_millis(50),
+        timeout: Duration::from_millis(500),
+        data_size: 1400,
+        ..Default::default()
+    };
+    let mut slowest = Duration::ZERO;
+    let result = EspPing::default().ping_details(router, &pings, |_, reply| {
+        if let Reply::Success(info) = reply {
+            slowest = slowest.max(info.elapsed_time);
+        }
+    })?;
+    info!(
+        "RESULT Wi-Fi: {} of {} packets lost on the way to the router and back, slowest {} ms",
+        result.transmitted - result.received,
+        result.transmitted,
+        slowest.as_millis()
+    );
+    Ok(())
 }
 
 /// Time of one round trip, or `None` if the node does not answer.

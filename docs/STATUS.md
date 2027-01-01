@@ -33,13 +33,18 @@ The board will follow the owner's coins by itself. It will use compact block fil
 ### Estimates
 
 Filters have 22.6 KB on average since block 709,656
-([source](https://groups.google.com/g/bitcoindev/c/qqDYHnnoM7k)). The computing time was measured in
-an emulator with a prototype, for 1,000 addresses, and scaled by the speed of SHA-256 on the board.
+([source](https://groups.google.com/g/bitcoindev/c/qqDYHnnoM7k)). The computing time is from the first
+measurement on the board, 45 ms per filter with 1,000 addresses.
 
 | History | Data | Computing | Download at 4 Mbit/s |
 |---|---|---|---|
-| one year | 1.2 GB | 30 min | 40 min |
-| all blocks | about 13 GB | 6 h | 7 h |
+| one year | 1.2 GB | 40 min | 40 min |
+| all blocks | about 13 GB | 12 h | 7 h |
+
+The first downloads on the board reached only 0.3 to 0.55 Mbit/s, whatever the distance of the node.
+An emulator with 1 % of packets lost gave the same 0.5 Mbit/s, and 1.9 Mbit/s after a change of
+`sdkconfig.defaults`. That is not confirmed on the board yet. On a computer, the same kind of nodes
+sent 11 to 50 Mbit/s.
 
 | Limit | Amount | Reason |
 |---|---|---|
@@ -49,7 +54,6 @@ an emulator with a prototype, for 1,000 addresses, and scaled by the speed of SH
 
 ### Risks
 
-- Only some nodes serve filters, and their speed is unknown.
 - Blocks do not commit to filters, so a single node could hide a payment. Compare several.
 - Filters show only confirmed payments.
 
