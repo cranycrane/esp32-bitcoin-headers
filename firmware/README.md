@@ -61,7 +61,8 @@ Disconnect the board from USB first.
 | SDA | GPIO 21 |
 
 The order of the pins differs between modules, so follow the labels. The address (0x3C or 0x3D) is
-detected. Without a display, the client works the same.
+detected, and swapped SDA and SCL work too. Without a display, the client works the same, and the
+log says which wire has no contact.
 
 ## How it finds nodes
 

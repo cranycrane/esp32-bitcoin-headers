@@ -67,7 +67,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let peripherals = Peripherals::take()?;
     let pins = peripherals.pins;
-    display::start(peripherals.i2c0, pins.gpio21, pins.gpio22)?;
+    display::start(display::Wires {
+        i2c: peripherals.i2c0,
+        sda: pins.gpio21,
+        scl: pins.gpio22,
+    })?;
 
     let events = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;

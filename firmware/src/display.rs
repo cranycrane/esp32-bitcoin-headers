@@ -3,10 +3,11 @@ use crate::screen::{draw, State, View};
 use crate::Sync;
 use esp_idf_svc::hal::{
     delay::TickType,
-    gpio::{InputPin, OutputPin},
-    i2c::{I2c, I2cConfig, I2cDriver},
+    gpio::{Gpio21, Gpio22, InputPin, PinDriver, Pull},
+    i2c::{I2cConfig, I2cDriver, I2C0},
     units::FromValueType,
 };
+use esp_idf_svc::sys::EspError;
 use headers_core::unix_time;
 use log::{info, warn};
 use ssd1306::{
@@ -14,6 +15,7 @@ use ssd1306::{
     I2CDisplayInterface, Ssd1306,
 };
 use std::error::Error;
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 /// 0x3C is usual; a resistor on the back of the module can select 0x3D.
 const ADDRESSES: [u8; 2] = [0x3c, 0x3d];
 const STACK: usize = 8 * 1024;
-const RETRY: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(3);
 
 static VIEW: Mutex<View> = Mutex::new(View {
     state: State::Wifi,
@@ -43,31 +45,54 @@ pub fn set_chain(sync: &Sync) {
     view.epoch_start = chain.epoch_start_time();
 }
 
+/// Where the display is connected.
+pub struct Wires {
+    pub i2c: I2C0<'static>,
+    pub sda: Gpio21<'static>,
+    pub scl: Gpio22<'static>,
+}
+
+/// Why there is no display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Problem {
+    NoPullUps,
+    NoSda,
+    NoScl,
+    NoAnswer,
+    OtherDevice(u8),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::NoPullUps => {
+                f.write_str("GPIO 21 and 22 are both dead: no power on VCC (3V3), or no wires")
+            }
+            Problem::NoSda => f.write_str("the SDA wire (GPIO 21) has no contact"),
+            Problem::NoScl => f.write_str("the SCL wire (GPIO 22) has no contact"),
+            Problem::NoAnswer => {
+                f.write_str("SDA, SCL and VCC have contact, but nothing answers; check GND")
+            }
+            Problem::OtherDevice(a) => write!(f, "only an unknown device at {a:#x}"),
+        }
+    }
+}
+
 /// Starts a thread that redraws the display every second. A display that is
-/// missing or stops answering is tried again later.
-pub fn start(
-    i2c: impl I2c + 'static,
-    sda: impl InputPin + OutputPin + 'static,
-    scl: impl InputPin + OutputPin + 'static,
-) -> Result<(), Box<dyn Error>> {
-    let config = I2cConfig::new().baudrate(400.kHz().into());
-    let mut i2c = I2cDriver::new(i2c, sda, scl, &config)?;
+/// missing or stops answering is tried again, so wires can be fixed while it runs.
+pub fn start(mut wires: Wires) -> Result<(), Box<dyn Error>> {
     thread::Builder::new().stack_size(STACK).spawn(move || {
-        let mut reported = false;
+        let mut reported = None;
         loop {
-            match find(&mut i2c) {
-                Some(address) => {
-                    info!("Display found at address {address:#x}");
-                    let error = run(&mut i2c, address);
-                    warn!("Display stopped answering: {error:?}");
-                    reported = false;
+            match connect(&mut wires) {
+                Ok(problem) if problem == reported => {}
+                Ok(problem) => {
+                    if let Some(problem) = problem {
+                        warn!("No display: {problem}");
+                    }
+                    reported = problem;
                 }
-                // Once is enough, because the display is optional.
-                None if !reported => {
-                    warn!("No display; connect SDA and SCL as described in README.md");
-                    reported = true;
-                }
-                None => {}
+                Err(e) => warn!("I2C failed: {e}"),
             }
             thread::sleep(RETRY);
         }
@@ -75,12 +100,61 @@ pub fn start(
     Ok(())
 }
 
-fn find(i2c: &mut I2cDriver) -> Option<u8> {
+/// Runs the display while it works, or finds out why it does not.
+fn connect(wires: &mut Wires) -> Result<Option<Problem>, EspError> {
+    // The module pulls both wires up to its VCC, more strongly than the chip pulls
+    // them down here. A low level therefore means no contact or no power.
+    // SAFETY: each borrowed pin is released before it is used again.
+    let sda = is_pulled_up(unsafe { wires.sda.reborrow() })?;
+    let scl = is_pulled_up(unsafe { wires.scl.reborrow() })?;
+    match (sda, scl) {
+        (false, false) => return Ok(Some(Problem::NoPullUps)),
+        (false, true) => return Ok(Some(Problem::NoSda)),
+        (true, false) => return Ok(Some(Problem::NoScl)),
+        (true, true) => {}
+    }
+
+    // Slow, but reliable with loose wires. One redraw takes 0.1 s.
+    let config = I2cConfig::new().baudrate(100.kHz().into());
+    let mut other = None;
+    for swapped in [false, true] {
+        // SAFETY: the driver from the previous round has been dropped.
+        let (i2c, sda, scl) = unsafe {
+            (
+                wires.i2c.reborrow(),
+                wires.sda.reborrow(),
+                wires.scl.reborrow(),
+            )
+        };
+        let mut i2c = if swapped {
+            I2cDriver::new(i2c, scl, sda, &config)?
+        } else {
+            I2cDriver::new(i2c, sda, scl, &config)?
+        };
+        if let Some(address) = ADDRESSES.into_iter().find(|&a| answers(&mut i2c, a)) {
+            info!("Display found at address {address:#x}");
+            if swapped {
+                warn!("SDA and SCL are swapped; using them that way");
+            }
+            let error = run(&mut i2c, address);
+            warn!("Display stopped answering: {error:?}");
+            return Ok(None);
+        }
+        other = other.or_else(|| (0x08..0x78).find(|&a| answers(&mut i2c, a)));
+    }
+    Ok(Some(other.map_or(Problem::NoAnswer, Problem::OtherDevice)))
+}
+
+fn is_pulled_up(pin: impl InputPin) -> Result<bool, EspError> {
+    let pin = PinDriver::input(pin, Pull::Down)?;
+    thread::sleep(Duration::from_millis(10));
+    Ok(pin.is_high())
+}
+
+fn answers(i2c: &mut I2cDriver, address: u8) -> bool {
     const NO_OPERATION: [u8; 2] = [0x00, 0xe3];
-    ADDRESSES.into_iter().find(|&a| {
-        i2c.write(a, &NO_OPERATION, TickType::new_millis(100).into())
-            .is_ok()
-    })
+    i2c.write(address, &NO_OPERATION, TickType::new_millis(20).into())
+        .is_ok()
 }
 
 /// Returns only when the display fails.
