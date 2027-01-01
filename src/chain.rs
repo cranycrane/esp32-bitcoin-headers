@@ -106,6 +106,11 @@ impl<const N: usize> Chain<N> {
         self.recent(0).time
     }
 
+    /// Time of the first block of the current difficulty epoch.
+    pub fn epoch_start_time(&self) -> u32 {
+        self.epoch_start[0]
+    }
+
     pub fn chain_work(&self) -> &U256 {
         &self.chain_work
     }

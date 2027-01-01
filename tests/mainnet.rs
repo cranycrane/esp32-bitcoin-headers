@@ -48,6 +48,7 @@ fn from_checkpoint_to_tip() {
     let mut s: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
     let r = send(&mut s, &h[1..], 1460, Some(1_764_614_400)).unwrap();
     assert_eq!((r.received, r.added, r.reorg), (695, 695, None));
+    assert_eq!(s.chain().epoch_start_time(), MAINNET_CHECKPOINT.time);
     assert_eq!(s.chain().height(), 926_039);
     assert_eq!(format!("{:x}", s.chain().chain_work()), format!("{:064x}", 0xfa1acda1863a320a664d4a20u128));
 }
