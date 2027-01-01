@@ -4,7 +4,9 @@
 // The file may be shared with other projects and contain more than we need.
 #[allow(dead_code)]
 mod config;
+mod display;
 mod nodes;
+mod screen;
 mod store;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
@@ -25,6 +27,7 @@ use headers_core::{
 };
 use log::{error, info, warn};
 use nodes::{Nodes, PEERS};
+use screen::State;
 use std::error::Error;
 use std::hint::black_box;
 use std::net::SocketAddr;
@@ -63,6 +66,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     EspLogger::initialize_default();
 
     let peripherals = Peripherals::take()?;
+    let pins = peripherals.pins;
+    display::start(peripherals.i2c0, pins.gpio21, pins.gpio22)?;
+
     let events = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
     let mut store = Some(Store::open(nvs.clone())?);
@@ -78,6 +84,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut sntp = None;
     loop {
         if !wifi.is_connected()? {
+            display::set_state(State::Wifi);
             info!("Connecting to Wi-Fi {}", config::WIFI_SSID);
             if let Err(e) = connect(&mut wifi) {
                 warn!("Wi-Fi failed ({e}), will try again");
@@ -137,6 +144,7 @@ fn run_client(mut store: Store) {
             warn!("Cannot read the saved state: {e}");
         }
     }
+    display::set_chain(&sync);
     wait_for_time();
     let mut nodes = Nodes::default();
     if let Err(e) = store.load_nodes(&mut nodes) {
@@ -145,6 +153,7 @@ fn run_client(mut store: Store) {
     loop {
         if let Err(e) = follow_chain(&mut sync, &mut store, &mut nodes) {
             warn!("{e}, starting over");
+            display::set_state(State::Offline);
         }
         if let Err(e) = store.save(&sync) {
             error!("Cannot save the state: {e}");
@@ -173,6 +182,7 @@ fn follow_chain(
     nodes: &mut Nodes,
 ) -> Result<(), Box<dyn Error>> {
     info!("Starting at height {}", sync.chain().height());
+    display::set_state(State::Syncing);
     let mut connections = nodes.connect(sync);
     if connections.is_empty() {
         return Err("No node could be used".into());
@@ -189,6 +199,7 @@ fn follow_chain(
     store.save(sync)?;
 
     info!("Waiting for new blocks");
+    display::set_state(State::Live);
     let mut result = Ok(());
     while let Some(connection) = connections.pop() {
         result = watch(connection, sync, store, nodes);
@@ -230,6 +241,7 @@ fn watch(
         }
         if summary.added > 0 {
             info!("New block {} {}", sync.chain().height(), sync.chain().tip());
+            display::set_chain(sync);
             log_memory();
             connection.set_deadline(Some(Instant::now() + STALE_AFTER));
         }
@@ -250,6 +262,7 @@ fn sync_with(address: SocketAddr, sync: &mut Sync) -> Result<Connection, Box<dyn
     loop {
         let summary = connection.next_headers(sync)?;
         received += summary.received as u32;
+        display::set_chain(sync);
         if let Some(r) = summary.reorg {
             warn!(
                 "{address}: better chain, reorg after height {}",

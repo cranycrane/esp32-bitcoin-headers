@@ -45,6 +45,24 @@ GENESIS=1 cargo run --release
 Such a build starts from genesis after every restart. A plain `cargo run --release` returns to
 normal.
 
+## Display (optional)
+
+An SSD1306 OLED module with 128 x 64 pixels and I2C turns the client into a block clock: block
+height, age of the last block, blocks until the halving, and the next difficulty change with its
+estimate. All of it comes from verified headers.
+
+Disconnect the board from USB first.
+
+| Display | ESP32 |
+|---|---|
+| VCC | 3V3 |
+| GND | GND |
+| SCL | GPIO 22 |
+| SDA | GPIO 21 |
+
+The order of the pins differs between modules, so follow the labels. The address (0x3C or 0x3D) is
+detected. Without a display, the client works the same.
+
 ## How it finds nodes
 
 1. Two nodes that worked before. They are saved in flash, so a restart does not need DNS.
