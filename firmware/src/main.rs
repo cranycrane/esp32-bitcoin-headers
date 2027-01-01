@@ -19,8 +19,8 @@ use esp_idf_svc::wifi::{
     AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi, PowerSaveMode,
 };
 use headers_core::{
-    unix_time, Connection, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET, MAINNET_CHECKPOINT,
-    MAINNET_GENESIS, MAINNET_SEEDS,
+    is_public, unix_time, Connection, Sha256d, SoftSha, Syncer, HEADER_LEN, MAINNET,
+    MAINNET_CHECKPOINT, MAINNET_GENESIS, MAINNET_SEEDS,
 };
 use log::{error, info, warn};
 use std::error::Error;
@@ -162,23 +162,46 @@ fn wait_for_time() {
     warn!("No time from NTP yet, continuing without it");
 }
 
-/// Compares several nodes, then waits for new blocks from the last one.
+/// Compares several nodes, then waits for new blocks from one of them. The others
+/// stay connected as a reserve.
 fn follow_chain(
     sync: &mut Sync,
     store: &mut Store,
     known: &mut Vec<SocketAddr>,
 ) -> Result<(), Box<dyn Error>> {
     info!("Starting at height {}", sync.chain().height());
-    let (mut connection, agreed) = compare_nodes(sync, known).ok_or("No node could be used")?;
+    let mut connections = compare_nodes(sync, known);
+    if connections.is_empty() {
+        return Err("No node could be used".into());
+    }
 
     let chain = sync.chain();
     info!("Height {}, tip {}", chain.height(), chain.tip());
     info!("Work {:x}", chain.chain_work());
-    info!("{agreed} of {PEERS} nodes have no better chain");
+    info!(
+        "{} of {PEERS} nodes have no better chain",
+        connections.len()
+    );
     log_memory();
     store.save(sync)?;
 
     info!("Waiting for new blocks");
+    let mut result = Ok(());
+    while let Some(connection) = connections.pop() {
+        result = watch(connection, sync, store);
+        if let (Err(e), false) = (&result, connections.is_empty()) {
+            warn!("{e}, {} nodes in reserve", connections.len());
+        }
+    }
+    result
+}
+
+/// Follows new blocks from one node until the connection fails.
+fn watch(
+    mut connection: Connection,
+    sync: &mut Sync,
+    store: &mut Store,
+) -> Result<(), Box<dyn Error>> {
     connection.set_timeout(WATCH_TIMEOUT)?;
     connection.set_deadline(Some(Instant::now() + STALE_AFTER));
     let mut saved = Instant::now();
@@ -241,17 +264,17 @@ fn sync_with(address: SocketAddr, sync: &mut Sync) -> Result<Connection, Box<dyn
     Ok(connection)
 }
 
-/// Syncs with up to `PEERS` nodes and returns the last connection and their number.
+/// Syncs with up to `PEERS` nodes and returns the open connections.
 ///
 /// Nodes that worked before go first, so that a reconnect does not depend on DNS.
 /// At least one node is always a new one: old acquaintances alone could mislead us.
-fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Option<(Connection, usize)> {
+fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Vec<Connection> {
     let mut good = Vec::new();
-    let mut last = None;
+    let mut connections = Vec::new();
     let mut attempt = |address, good: &mut Vec<SocketAddr>| match sync_with(address, sync) {
         Ok(connection) => {
             good.push(address);
-            last = Some(connection);
+            connections.push(connection);
             true
         }
         Err(e) => {
@@ -280,6 +303,10 @@ fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Option<(Connec
         match (seed, 8333).to_socket_addrs() {
             Ok(found) => {
                 for address in found {
+                    if !is_public(address.ip()) {
+                        warn!("{seed}: blocked by a DNS filter? It gave {}", address.ip());
+                        continue;
+                    }
                     let seen = known.contains(&address) || good.contains(&address);
                     if !seen && attempt(address, &mut good) {
                         break;
@@ -294,11 +321,10 @@ fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Option<(Connec
     }
 
     // If nothing worked, the network is probably down and the old nodes are still fine.
-    let agreed = good.len();
-    if agreed > 0 {
+    if !good.is_empty() {
         *known = good;
     }
-    last.map(|connection| (connection, agreed))
+    connections
 }
 
 /// Baseline for optimization: how long one header hash takes on this chip.
