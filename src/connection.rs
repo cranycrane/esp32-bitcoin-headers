@@ -72,7 +72,6 @@ pub struct Connection {
     /// Unread part of `buffer`.
     unread: core::ops::Range<usize>,
     busy: Duration,
-    deadline: Option<Instant>,
 }
 
 impl Connection {
@@ -86,7 +85,6 @@ impl Connection {
             buffer: vec![0; BUFFER].into(),
             unread: 0..0,
             busy: Duration::ZERO,
-            deadline: None,
         };
         connection.set_timeout(Duration::from_secs(20))?;
         Ok(connection)
@@ -98,12 +96,6 @@ impl Connection {
         self.stream.set_read_timeout(Some(timeout))?;
         self.stream.set_write_timeout(Some(timeout))?;
         Ok(())
-    }
-
-    /// Makes [`next_event`](Self::next_event) time out after this moment even if
-    /// the peer keeps sending other messages. Checked whenever something arrives.
-    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
-        self.deadline = deadline;
     }
 
     /// Time spent on processing, without waiting for the network.
@@ -140,29 +132,56 @@ impl Connection {
         sync: &mut Syncer<H, N>,
     ) -> Result<Event, ConnectionError> {
         loop {
-            let started = Instant::now();
-            let mut data = &self.buffer[self.unread.clone()];
-            let event = self.peer.receive(&mut data, sync, unix_time());
-            self.unread.start = self.unread.end - data.len();
-            self.busy += started.elapsed();
-            let event = event.map_err(ConnectionError::Peer)?;
-
-            self.send(sync)?;
-            if let Some(event) = event {
+            if let Some(event) = self.step(sync)? {
                 return Ok(event);
             }
-            if self.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(ConnectionError::Timeout);
-            }
+        }
+    }
+
+    /// Does one piece of work, for watching several connections at once.
+    ///
+    /// Waits for the network only if [`has_unread`](Self::has_unread) is false, so
+    /// check first that the socket has data. All connections may share `sync`, but
+    /// while one of them [`is_mid_headers`](Self::is_mid_headers), run only that one.
+    pub fn step<H: Sha256d, const N: usize>(
+        &mut self,
+        sync: &mut Syncer<H, N>,
+    ) -> Result<Option<Event>, ConnectionError> {
+        self.send(sync)?;
+        if !self.has_unread() {
             let n = self.stream.read(&mut self.buffer)?;
             if n == 0 {
                 return Err(ConnectionError::Closed);
             }
             self.unread = 0..n;
         }
+        let started = Instant::now();
+        let mut data = &self.buffer[self.unread.clone()];
+        let event = self.peer.receive(&mut data, sync, unix_time());
+        self.unread.start = self.unread.end - data.len();
+        self.busy += started.elapsed();
+        let event = event.map_err(ConnectionError::Peer)?;
+        self.send(sync)?;
+        Ok(event)
     }
 
-    fn send<H: Sha256d, const N: usize>(&mut self, sync: &Syncer<H, N>) -> Result<(), ConnectionError> {
+    /// Has data arrived that was not processed yet?
+    pub fn has_unread(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    /// See [`Peer::is_mid_headers`].
+    pub fn is_mid_headers(&self) -> bool {
+        self.peer.is_mid_headers()
+    }
+
+    /// The socket, for waiting until data arrives.
+    pub fn stream(&self) -> &TcpStream {
+        &self.stream
+    }
+
+    /// Sends what is waiting, such as a request for addresses.
+    pub fn send<H: Sha256d, const N: usize>(&mut self, sync: &Syncer<H, N>) -> Result<(), ConnectionError> {
         let mut out = [0; Peer::SEND_MAX];
         loop {
             let n = self.peer.poll_send(sync.chain(), unix_time().unwrap_or(0), &mut out);
