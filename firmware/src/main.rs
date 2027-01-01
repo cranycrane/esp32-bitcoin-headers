@@ -40,7 +40,9 @@ const FROM_GENESIS: bool = option_env!("GENESIS").is_some();
 const PEERS: usize = 3;
 const CLIENT_STACK: usize = 12 * 1024;
 /// Nodes ping every 2 minutes, so a longer silence means a dead connection.
-const WATCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const WATCH_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// After this long without a new block, ask other nodes whether there is one.
+const STALE_AFTER: Duration = Duration::from_secs(30 * 60);
 /// Flash wears out, so do not write it after every block.
 const SAVE_EVERY: Duration = Duration::from_secs(60 * 60);
 const REPORT_EVERY: Duration = Duration::from_secs(5);
@@ -136,8 +138,9 @@ fn run_client(mut store: Store) {
         }
     }
     wait_for_time();
+    let mut known = Vec::new();
     loop {
-        if let Err(e) = follow_chain(&mut sync, &mut store) {
+        if let Err(e) = follow_chain(&mut sync, &mut store, &mut known) {
             warn!("{e}, starting over");
         }
         if let Err(e) = store.save(&sync) {
@@ -160,23 +163,13 @@ fn wait_for_time() {
 }
 
 /// Compares several nodes, then waits for new blocks from the last one.
-fn follow_chain(sync: &mut Sync, store: &mut Store) -> Result<(), Box<dyn Error>> {
+fn follow_chain(
+    sync: &mut Sync,
+    store: &mut Store,
+    known: &mut Vec<SocketAddr>,
+) -> Result<(), Box<dyn Error>> {
     info!("Starting at height {}", sync.chain().height());
-    let mut agreed = 0;
-    let mut last = None;
-    for address in node_addresses() {
-        match sync_with(address, sync) {
-            Ok(connection) => {
-                agreed += 1;
-                last = Some(connection);
-            }
-            Err(e) => warn!("{address}: {e}"),
-        }
-        if agreed == PEERS {
-            break;
-        }
-    }
-    let mut connection = last.ok_or("No node could be used")?;
+    let (mut connection, agreed) = compare_nodes(sync, known).ok_or("No node could be used")?;
 
     let chain = sync.chain();
     info!("Height {}, tip {}", chain.height(), chain.tip());
@@ -187,6 +180,7 @@ fn follow_chain(sync: &mut Sync, store: &mut Store) -> Result<(), Box<dyn Error>
 
     info!("Waiting for new blocks");
     connection.set_timeout(WATCH_TIMEOUT)?;
+    connection.set_deadline(Some(Instant::now() + STALE_AFTER));
     let mut saved = Instant::now();
     loop {
         let summary = connection.next_headers(sync)?;
@@ -199,6 +193,7 @@ fn follow_chain(sync: &mut Sync, store: &mut Store) -> Result<(), Box<dyn Error>
         if summary.added > 0 {
             info!("New block {} {}", sync.chain().height(), sync.chain().tip());
             log_memory();
+            connection.set_deadline(Some(Instant::now() + STALE_AFTER));
         }
         if saved.elapsed() >= SAVE_EVERY {
             saved = Instant::now();
@@ -246,24 +241,64 @@ fn sync_with(address: SocketAddr, sync: &mut Sync) -> Result<Connection, Box<dyn
     Ok(connection)
 }
 
-fn node_addresses() -> Vec<SocketAddr> {
-    let mut all = Vec::new();
-    for seed in MAINNET_SEEDS {
-        match (seed, 8333).to_socket_addrs() {
-            Ok(found) => all.extend(found.enumerate()),
-            Err(e) => warn!("{seed}: {e}"),
+/// Syncs with up to `PEERS` nodes and returns the last connection and their number.
+///
+/// Nodes that worked before go first, so that a reconnect does not depend on DNS.
+/// At least one node is always a new one: old acquaintances alone could mislead us.
+fn compare_nodes(sync: &mut Sync, known: &mut Vec<SocketAddr>) -> Option<(Connection, usize)> {
+    let mut good = Vec::new();
+    let mut last = None;
+    let mut attempt = |address, good: &mut Vec<SocketAddr>| match sync_with(address, sync) {
+        Ok(connection) => {
+            good.push(address);
+            last = Some(connection);
+            true
+        }
+        Err(e) => {
+            warn!("{address}: {e}");
+            false
+        }
+    };
+
+    for &address in known.iter() {
+        if good.len() < PEERS - 1 {
+            attempt(address, &mut good);
         }
     }
-    // Take turns between seeds, so that no single one picks all our nodes.
-    all.sort_unstable_by_key(|&(i, _)| i);
-    let mut all: Vec<_> = all.into_iter().map(|(_, address)| address).collect();
-    // Start with a different seed each time, so that one bad node cannot block us.
-    if !all.is_empty() {
-        // SAFETY: only reads the hardware generator.
-        let start = unsafe { esp_random() } as usize % all.len();
-        all.rotate_left(start);
+
+    // One node from each seed, so that no single seed picks all of them. A random
+    // start keeps one bad seed from blocking us.
+    // SAFETY: only reads the hardware generator.
+    let start = unsafe { esp_random() } as usize;
+    let mut failed_lookups = 0;
+    for i in 0..MAINNET_SEEDS.len() {
+        // Without DNS, each lookup takes 14 seconds. Try the known nodes again instead.
+        if good.len() == PEERS || failed_lookups == 2 {
+            break;
+        }
+        let seed = MAINNET_SEEDS[(start % MAINNET_SEEDS.len() + i) % MAINNET_SEEDS.len()];
+        match (seed, 8333).to_socket_addrs() {
+            Ok(found) => {
+                for address in found {
+                    let seen = known.contains(&address) || good.contains(&address);
+                    if !seen && attempt(address, &mut good) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                failed_lookups += 1;
+                warn!("{seed}: {e}");
+            }
+        }
     }
-    all
+
+    // If nothing worked, the network is probably down and the old nodes are still fine.
+    let agreed = good.len();
+    if agreed > 0 {
+        *known = good;
+    }
+    last.map(|connection| (connection, agreed))
 }
 
 /// Baseline for optimization: how long one header hash takes on this chip.
