@@ -138,6 +138,13 @@ impl Peer {
         self.out.get_headers = self.connected;
     }
 
+    /// Asks the peer for addresses of other nodes. Call it after
+    /// [`Event::Connected`], and only if you keep reading: the answer has up to
+    /// 30 KB, and until it is read, it occupies network buffers.
+    pub fn request_addresses(&mut self) {
+        self.out.get_addresses = self.connected && self.addresses().is_empty();
+    }
+
     /// A few random nodes that the peer knows, all on the default port. Only its
     /// first answer counts, so one peer cannot flood us with addresses.
     pub fn addresses(&self) -> &[Ipv4Addr] {
@@ -293,7 +300,6 @@ impl Peer {
                 self.connected = true;
                 self.out.send_headers = true;
                 self.out.get_headers = true;
-                self.out.get_addresses = true;
                 return Ok(Some(Event::Connected));
             }
             Kind::Ping => {

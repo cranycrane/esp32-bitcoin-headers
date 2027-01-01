@@ -111,6 +111,11 @@ impl Connection {
         self.busy
     }
 
+    /// See [`Peer::request_addresses`].
+    pub fn request_addresses(&mut self) {
+        self.peer.request_addresses();
+    }
+
     /// Addresses of other nodes learned from this peer, all on the network's
     /// default port. Filled before [`Event::Addresses`].
     pub fn addresses(&self) -> &[Ipv4Addr] {

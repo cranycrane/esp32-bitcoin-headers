@@ -88,7 +88,7 @@ fn whole_session_in_any_chunks() {
             [Event::Connected, Event::Headers(added), Event::Headers(Summary::default())],
             "chunk {chunk}"
         );
-        assert_eq!(sent, ["version", "verack", "sendheaders", "getheaders", "getaddr", "pong"]);
+        assert_eq!(sent, ["version", "verack", "sendheaders", "getheaders", "pong"]);
         assert_eq!(sync.chain().height(), 926_039);
         assert!(!peer.is_mid_headers());
     }
@@ -219,6 +219,16 @@ fn addr(items: &[Vec<u8>]) -> Vec<u8> {
     let mut p = if n < 0xfd { vec![n as u8] } else { [&[0xfd][..], &n.to_le_bytes()].concat() };
     p.extend(items.concat());
     packet("addr", &p)
+}
+
+#[test]
+fn asks_for_addresses_only_when_told() {
+    let (mut peer, mut sync) = new();
+    peer.request_addresses(); // too early, ignored
+    let (_, sent) = run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
+    assert!(!sent.contains(&"getaddr".to_string()));
+    peer.request_addresses();
+    assert_eq!(drain(&mut peer, &sync), [("getaddr".to_string(), vec![])]);
 }
 
 #[test]
