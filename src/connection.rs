@@ -11,7 +11,7 @@ use std::{
     boxed::Box,
     fmt,
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{IpAddr, SocketAddr, TcpStream},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     vec,
 };
@@ -149,6 +149,25 @@ impl Connection {
                 return Ok(());
             }
             self.stream.write_all(&out[..n])?;
+        }
+    }
+}
+
+/// Can this be a node on the internet? DNS filters answer queries for blocked
+/// names, including DNS seeds, with a private or unspecified address.
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(a) => {
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_broadcast()
+                || a.octets()[0] == 0)
+        }
+        IpAddr::V6(a) => {
+            // fc00::/7 is private, fe80::/10 link-local.
+            let first = a.segments()[0];
+            !(a.is_loopback() || a.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
         }
     }
 }

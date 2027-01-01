@@ -164,7 +164,7 @@ fn addresses(o: &Options) -> Result<Vec<SocketAddr>> {
     let mut all: Vec<SocketAddr> = Vec::new();
     for i in 0..longest {
         for a in lists.iter().filter_map(|l| l.get(i)) {
-            if !all.contains(a) {
+            if is_public(a.ip()) && !all.contains(a) {
                 all.push(*a);
             }
         }

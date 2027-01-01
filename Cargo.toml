@@ -48,6 +48,10 @@ required-features = ["soft-sha"]
 name = "peer"
 required-features = ["soft-sha", "p2p"]
 
+[[test]]
+name = "connection"
+required-features = ["std"]
+
 [lints.clippy]
 # The newer replacements would require the latest Rust; the Xtensa toolchain often lags behind.
 manual_is_multiple_of = "allow"
