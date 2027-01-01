@@ -64,6 +64,25 @@ The order of the pins differs between modules, so follow the labels. The address
 detected, and swapped SDA and SCL work too. Without a display, the client works the same, and the
 log says which wire has no contact.
 
+## Price and new block alert (optional)
+
+The display alternates between the block and the price in USD and CZK. The price comes from Coinbase
+once a minute. It is the only thing on the display that the client cannot verify, and it disappears
+when it is more than 10 minutes old.
+
+When a block arrives, the display blinks, the LED on GPIO 2 (on the board itself on many models)
+blinks too, and a buzzer plays two notes:
+
+| Buzzer | ESP32 |
+|---|---|
+| S or + | GPIO 25, for a bare piezo through a 100 ohm resistor |
+| - or GND | GND |
+| VCC or the middle pin, if it has one | 3V3 |
+
+A passive buzzer plays the notes; an active one only beeps. The LED and the sound are off from 22:00
+to 8:00 Central European Time. Change that in `src/alert.rs`. Both play once after every start as a
+test.
+
 ## How it finds nodes
 
 1. Two nodes that worked before. They are saved in flash, so a restart does not need DNS.

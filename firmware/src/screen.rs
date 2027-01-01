@@ -13,7 +13,7 @@ use embedded_graphics::{
 };
 
 const WIDTH: i32 = 128;
-/// Seconds before the bottom line changes.
+/// Seconds before the page changes.
 const PAGE_SECONDS: u32 = 8;
 const HALVING_INTERVAL: u32 = 210_000;
 const RETARGET_INTERVAL: u32 = 2016;
@@ -41,6 +41,10 @@ pub struct View {
     pub tip_time: u32,
     /// Time of the first block of the current difficulty epoch.
     pub epoch_start: u32,
+    /// Dollars and crowns for one bitcoin, if recent.
+    pub price: Option<(u32, u32)>,
+    /// A block has just arrived, so show it and nothing else.
+    pub new_block: bool,
 }
 
 /// Draws the whole screen. `now` is Unix time, `uptime` seconds since start.
@@ -59,6 +63,25 @@ where
             .map(|_| ())
     };
 
+    let page = uptime / PAGE_SECONDS;
+    if let (Some((usd, czk)), true, false) = (view.price, page % 2 == 1, view.new_block) {
+        line("BITCOIN", 0, 0, Alignment::Left)?;
+        line("USD", WIDTH - 1, 0, Alignment::Right)?;
+        line(
+            &format!("{} CZK", thousands(czk)),
+            WIDTH / 2,
+            54,
+            Alignment::Center,
+        )?;
+        // A million dollars has room only without separators.
+        let usd = if usd < 1_000_000 {
+            thousands(usd)
+        } else {
+            usd.to_string()
+        };
+        return large(target, &usd, uptime);
+    }
+
     line("BLOCK", 0, 0, Alignment::Left)?;
     let status = match view.state {
         State::Wifi => "Wi-Fi...".to_string(),
@@ -73,11 +96,20 @@ where
         return Ok(());
     }
 
-    let pages = [halving(view.height), difficulty(view)];
-    let page = (uptime / PAGE_SECONDS) as usize % pages.len();
-    line(&pages[page], WIDTH / 2, 54, Alignment::Center)?;
+    let bottom = if page / 2 % 2 == 0 {
+        halving(view.height)
+    } else {
+        difficulty(view)
+    };
+    line(&bottom, WIDTH / 2, 54, Alignment::Center)?;
+    large(target, &view.height.to_string(), uptime)
+}
 
-    let digits = view.height.to_string();
+/// Draws the big number in the middle.
+fn large<D>(target: &mut D, digits: &str, uptime: u32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor> + OriginDimensions,
+{
     let width = digits.len() as i32 * FONT_9X18_BOLD.character_size.width as i32;
     // An OLED wears out where it shines, so the big number moves a little every minute.
     const SHIFTS: [i32; 8] = [0, 1, 2, 1, 0, -1, -2, -1];
@@ -85,7 +117,7 @@ where
     let shift = SHIFTS[(uptime / 60) as usize % SHIFTS.len()];
     let x = (free / 2 + shift).clamp(0, free.max(0));
     Text::with_baseline(
-        &digits,
+        digits,
         Point::new(x, 7),
         MonoTextStyle::new(&FONT_9X18_BOLD, BinaryColor::On),
         Baseline::Top,
@@ -129,10 +161,10 @@ fn difficulty(view: &View) -> String {
 }
 
 fn thousands(n: u32) -> String {
-    if n < 1000 {
-        n.to_string()
-    } else {
-        format!("{},{:03}", n / 1000, n % 1000)
+    match n {
+        0..=999 => n.to_string(),
+        1000..=999_999 => format!("{},{:03}", n / 1000, n % 1000),
+        _ => format!("{},{:03},{:03}", n / 1_000_000, n / 1000 % 1000, n % 1000),
     }
 }
 

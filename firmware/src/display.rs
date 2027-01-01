@@ -16,7 +16,7 @@ use ssd1306::{
 };
 use std::error::Error;
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,21 +25,55 @@ const ADDRESSES: [u8; 2] = [0x3c, 0x3d];
 const STACK: usize = 8 * 1024;
 const RETRY: Duration = Duration::from_secs(3);
 
+/// An older price would only mislead.
+const PRICE_VALID: Duration = Duration::from_secs(10 * 60);
+/// How long a new block blinks.
+const NEW_BLOCK: Duration = Duration::from_secs(6);
+
+static PRICE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
+static BLOCK_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static VIEW: Mutex<View> = Mutex::new(View {
     state: State::Wifi,
     height: 0,
     tip_time: 0,
     epoch_start: 0,
+    price: None,
+    new_block: false,
 });
 
+fn lock<T>(value: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub fn set_state(state: State) {
-    VIEW.lock().unwrap_or_else(PoisonError::into_inner).state = state;
+    lock(&VIEW).state = state;
+}
+
+pub fn set_price(usd: u32, czk: u32) {
+    lock(&VIEW).price = Some((usd, czk));
+    *lock(&PRICE_TIME) = Some(Instant::now());
+}
+
+/// Makes the display blink for a few seconds.
+pub fn new_block() {
+    *lock(&BLOCK_TIME) = Some(Instant::now());
+}
+
+/// What to show now, without things that are too old.
+fn current_view() -> View {
+    let is_recent = |time: Option<Instant>, limit| time.is_some_and(|t| t.elapsed() < limit);
+    let mut view = *lock(&VIEW);
+    if !is_recent(*lock(&PRICE_TIME), PRICE_VALID) {
+        view.price = None;
+    }
+    view.new_block = is_recent(*lock(&BLOCK_TIME), NEW_BLOCK);
+    view
 }
 
 /// Shows the current tip.
 pub fn set_chain(sync: &Sync) {
     let chain = sync.chain();
-    let mut view = VIEW.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut view = lock(&VIEW);
     view.height = chain.height();
     view.tip_time = chain.tip_time();
     view.epoch_start = chain.epoch_start_time();
@@ -170,8 +204,9 @@ fn run(i2c: &mut I2cDriver, address: u8) -> impl std::fmt::Debug {
         return e;
     }
     let started = Instant::now();
+    let mut inverted = false;
     loop {
-        let view = *VIEW.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = current_view();
         display.clear_buffer();
         let drawn = draw(
             &mut display,
@@ -179,7 +214,11 @@ fn run(i2c: &mut I2cDriver, address: u8) -> impl std::fmt::Debug {
             unix_time(),
             started.elapsed().as_secs() as u32,
         );
-        if let Err(e) = drawn.and_then(|()| display.flush()) {
+        inverted = view.new_block && !inverted;
+        if let Err(e) = drawn
+            .and_then(|()| display.flush())
+            .and_then(|()| display.set_invert(inverted))
+        {
             return e;
         }
         thread::sleep(Duration::from_secs(1));

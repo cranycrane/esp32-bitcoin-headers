@@ -1,11 +1,13 @@
 //! Bitcoin header client for the ESP32. Connects to Wi-Fi, verifies block
 //! headers from several nodes and then waits for new blocks.
 
+mod alert;
 // The file may be shared with other projects and contain more than we need.
 #[allow(dead_code)]
 mod config;
 mod display;
 mod nodes;
+mod price;
 mod screen;
 mod store;
 
@@ -73,6 +75,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         scl: pins.gpio22,
     })?;
 
+    alert::start(alert::Wires {
+        led: pins.gpio2,
+        buzzer: pins.gpio25,
+        timer: peripherals.ledc.timer0,
+        channel: peripherals.ledc.channel0,
+    })?;
+
     let events = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
     let mut store = Some(Store::open(nvs.clone())?);
@@ -110,6 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             thread::Builder::new()
                 .stack_size(CLIENT_STACK)
                 .spawn(move || run_client(store))?;
+            price::start()?;
         }
         thread::sleep(Duration::from_secs(2));
     }
@@ -185,7 +195,8 @@ fn follow_chain(
     store: &mut Store,
     nodes: &mut Nodes,
 ) -> Result<(), Box<dyn Error>> {
-    info!("Starting at height {}", sync.chain().height());
+    let before = sync.chain().height();
+    info!("Starting at height {before}");
     display::set_state(State::Syncing);
     let mut connections = nodes.connect(sync);
     if connections.is_empty() {
@@ -204,6 +215,9 @@ fn follow_chain(
 
     info!("Waiting for new blocks");
     display::set_state(State::Live);
+    if sync.chain().height() > before {
+        announce();
+    }
     let mut result = Ok(());
     while let Some(connection) = connections.pop() {
         result = watch(connection, sync, store, nodes);
@@ -212,6 +226,11 @@ fn follow_chain(
         }
     }
     result
+}
+
+fn announce() {
+    display::new_block();
+    alert::new_block();
 }
 
 /// Follows new blocks from one node until the connection fails.
@@ -246,6 +265,7 @@ fn watch(
         if summary.added > 0 {
             info!("New block {} {}", sync.chain().height(), sync.chain().tip());
             display::set_chain(sync);
+            announce();
             log_memory();
             connection.set_deadline(Some(Instant::now() + STALE_AFTER));
         }

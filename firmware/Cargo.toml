@@ -24,6 +24,7 @@ opt-level = "z"
 headers-core = { path = ".." }
 esp-idf-svc = "0.54"
 log = "0.4"
+embedded-svc = "0.29"
 embedded-graphics = "0.8"
 ssd1306 = "0.10"
 # libc 0.2.192 removed `flock`, which esp-idf-sys 0.39.0 needs.
