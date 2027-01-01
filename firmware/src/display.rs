@@ -1,5 +1,5 @@
 //! SSD1306 OLED display on I2C. Optional: without it, the client works the same.
-use crate::screen::{draw, State, View};
+use crate::screen::{draw, Charts, State, View};
 use crate::Sync;
 use esp_idf_svc::hal::{
     delay::TickType,
@@ -27,10 +27,16 @@ const RETRY: Duration = Duration::from_secs(3);
 
 /// An older price would only mislead.
 const PRICE_VALID: Duration = Duration::from_secs(10 * 60);
+const CHARTS_VALID: Duration = Duration::from_secs(60 * 60);
 /// How long a new block blinks.
 const NEW_BLOCK: Duration = Duration::from_secs(6);
 
 static PRICE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
+static CHARTS: Mutex<Charts> = Mutex::new(Charts {
+    day: Vec::new(),
+    week: Vec::new(),
+});
+static CHARTS_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static BLOCK_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static VIEW: Mutex<View> = Mutex::new(View {
     state: State::Wifi,
@@ -54,14 +60,22 @@ pub fn set_price(usd: u32, czk: u32) {
     *lock(&PRICE_TIME) = Some(Instant::now());
 }
 
+pub fn set_charts(charts: Charts) {
+    *lock(&CHARTS) = charts;
+    *lock(&CHARTS_TIME) = Some(Instant::now());
+}
+
 /// Makes the display blink for a few seconds.
 pub fn new_block() {
     *lock(&BLOCK_TIME) = Some(Instant::now());
 }
 
+fn is_recent(time: Option<Instant>, limit: Duration) -> bool {
+    time.is_some_and(|t| t.elapsed() < limit)
+}
+
 /// What to show now, without things that are too old.
 fn current_view() -> View {
-    let is_recent = |time: Option<Instant>, limit| time.is_some_and(|t| t.elapsed() < limit);
     let mut view = *lock(&VIEW);
     if !is_recent(*lock(&PRICE_TIME), PRICE_VALID) {
         view.price = None;
@@ -208,12 +222,19 @@ fn run(i2c: &mut I2cDriver, address: u8) -> impl std::fmt::Debug {
     loop {
         let view = current_view();
         display.clear_buffer();
+        let mut charts = lock(&CHARTS);
+        if !is_recent(*lock(&CHARTS_TIME), CHARTS_VALID) {
+            charts.day.clear();
+            charts.week.clear();
+        }
         let drawn = draw(
             &mut display,
             &view,
+            &charts,
             unix_time(),
             started.elapsed().as_secs() as u32,
         );
+        drop(charts);
         inverted = view.new_block && !inverted;
         if let Err(e) = drawn
             .and_then(|()| display.flush())

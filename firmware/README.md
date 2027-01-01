@@ -66,9 +66,11 @@ log says which wire has no contact.
 
 ## Price and new block alert (optional)
 
-The display alternates between the block and the price in USD and CZK. The price comes from Coinbase
-once a minute. It is the only thing on the display that the client cannot verify, and it disappears
-when it is more than 10 minutes old.
+The display takes turns between the block, the price in USD and CZK, and charts of the last 24 hours
+and 7 days. A chart shows the change in percent, the lowest and highest price, and a dotted line at
+the price from the beginning. The prices come from Coinbase, the current one every minute and the
+charts every 15 minutes. They are the only things on the display that the client cannot verify. An
+outdated price disappears after 10 minutes, and outdated charts after an hour.
 
 When a block arrives, the display blinks, the LED on GPIO 2 (on the board itself on many models)
 blinks too, and a buzzer plays two notes:

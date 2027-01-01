@@ -2,6 +2,7 @@
 //! headers from several nodes and then waits for new blocks.
 
 mod alert;
+mod candles;
 // The file may be shared with other projects and contain more than we need.
 #[allow(dead_code)]
 mod config;
@@ -18,8 +19,9 @@ use esp_idf_svc::log::EspLogger;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sntp::EspSntp;
 use esp_idf_svc::sys::{
-    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_random, link_patches,
-    mbedtls_sha256, uxTaskGetStackHighWaterMark, EspError,
+    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_log_level_set,
+    esp_log_level_t_ESP_LOG_WARN, esp_random, link_patches, mbedtls_sha256,
+    uxTaskGetStackHighWaterMark, EspError,
 };
 use esp_idf_svc::wifi::{
     AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi, PowerSaveMode,
@@ -62,6 +64,14 @@ static SYNC: Mutex<Sync> = Mutex::new(Syncer::new(
 fn main() -> Result<(), Box<dyn Error>> {
     link_patches();
     EspLogger::initialize_default();
+    // It reports every connection to the price server.
+    // SAFETY: the name is a C string that lives forever.
+    unsafe {
+        esp_log_level_set(
+            c"esp-x509-crt-bundle".as_ptr(),
+            esp_log_level_t_ESP_LOG_WARN,
+        )
+    };
 
     let peripherals = Peripherals::take()?;
     let pins = peripherals.pins;

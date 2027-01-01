@@ -8,6 +8,7 @@ use embedded_graphics::{
         MonoTextStyle,
     },
     pixelcolor::BinaryColor,
+    primitives::{Line, Primitive, PrimitiveStyle},
     text::{Alignment, Baseline, Text, TextStyleBuilder},
     Drawable, Pixel,
 };
@@ -47,11 +48,62 @@ pub struct View {
     pub new_block: bool,
 }
 
+/// Dollar prices in regular intervals, oldest first. Empty if not known.
+#[derive(Debug)]
+pub struct Charts {
+    pub day: Vec<u32>,
+    pub week: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Halving,
+    Difficulty,
+    Price,
+    Day,
+    Week,
+}
+
+/// The page to show. Pages without data are left out.
+fn page(view: &View, charts: &Charts, uptime: u32) -> Page {
+    const ORDER: [Page; 6] = [
+        Page::Halving,
+        Page::Price,
+        Page::Day,
+        Page::Difficulty,
+        Page::Price,
+        Page::Week,
+    ];
+    let available = |page: &Page| match page {
+        Page::Halving | Page::Difficulty => true,
+        Page::Price => view.price.is_some() && !view.new_block,
+        Page::Day => !charts.day.is_empty() && !view.new_block,
+        Page::Week => !charts.week.is_empty() && !view.new_block,
+    };
+    let count = ORDER.iter().filter(|p| available(p)).count();
+    let index = (uptime / PAGE_SECONDS) as usize % count;
+    let mut pages = ORDER.into_iter().filter(available);
+    pages.nth(index).unwrap_or(Page::Halving)
+}
+
 /// Draws the whole screen. `now` is Unix time, `uptime` seconds since start.
-pub fn draw<D>(target: &mut D, view: &View, now: Option<u32>, uptime: u32) -> Result<(), D::Error>
+pub fn draw<D>(
+    target: &mut D,
+    view: &View,
+    charts: &Charts,
+    now: Option<u32>,
+    uptime: u32,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor> + OriginDimensions,
 {
+    let page = page(view, charts, uptime);
+    match page {
+        Page::Day => return chart(target, "24 HOURS", &charts.day, view.price),
+        Page::Week => return chart(target, "7 DAYS", &charts.week, view.price),
+        Page::Halving | Page::Difficulty | Page::Price => {}
+    }
+
     let small = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
     let mut line = |text: &str, x, y, alignment| {
         let style = TextStyleBuilder::new()
@@ -63,8 +115,7 @@ where
             .map(|_| ())
     };
 
-    let page = uptime / PAGE_SECONDS;
-    if let (Some((usd, czk)), true, false) = (view.price, page % 2 == 1, view.new_block) {
+    if let (Some((usd, czk)), Page::Price) = (view.price, page) {
         line("BITCOIN", 0, 0, Alignment::Left)?;
         line("USD", WIDTH - 1, 0, Alignment::Right)?;
         line(
@@ -96,13 +147,79 @@ where
         return Ok(());
     }
 
-    let bottom = if page / 2 % 2 == 0 {
+    let bottom = if page == Page::Halving {
         halving(view.height)
     } else {
         difficulty(view)
     };
     line(&bottom, WIDTH / 2, 54, Alignment::Center)?;
     large(target, &view.height.to_string(), uptime)
+}
+
+/// Draws prices as a line, with the change and the range. The dotted line is the
+/// price at the beginning.
+fn chart<D>(
+    target: &mut D,
+    title: &str,
+    points: &[u32],
+    price: Option<(u32, u32)>,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor> + OriginDimensions,
+{
+    const TOP: i32 = 14;
+    const BOTTOM: i32 = 50;
+    let [first, .., last] = *points else {
+        return Ok(());
+    };
+    // The history is up to 15 minutes old, the current price is not.
+    let last = price.map_or(last, |(usd, _)| usd);
+    let end = points.len() - 1;
+    let value = |i: usize| if i == end { last } else { points[i] };
+    let low = (0..=end).map(value).min().unwrap_or(last);
+    let high = (0..=end).map(value).max().unwrap_or(last);
+
+    let small = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    let mut line = |text: &str, x, y, alignment| {
+        let style = TextStyleBuilder::new()
+            .alignment(alignment)
+            .baseline(Baseline::Top)
+            .build();
+        Text::with_text_style(text, Point::new(x, y), small, style)
+            .draw(target)
+            .map(|_| ())
+    };
+    line(title, 0, 0, Alignment::Left)?;
+    line(&change(first, last), WIDTH - 1, 0, Alignment::Right)?;
+    let range = format!("{} - {}", thousands(low), thousands(high));
+    line(&range, WIDTH / 2, 54, Alignment::Center)?;
+
+    let y = |price: u32| {
+        if low == high {
+            return (TOP + BOTTOM) / 2;
+        }
+        let up = (price - low) as i64 * (BOTTOM - TOP) as i64 / (high - low) as i64;
+        BOTTOM - up as i32
+    };
+    let x = |i: usize| (i as i32 * (WIDTH - 1)) / end as i32;
+    let start = y(first);
+    let dots = (0..WIDTH).step_by(4);
+    target.draw_iter(dots.map(|x| Pixel(Point::new(x, start), BinaryColor::On)))?;
+    for i in 0..end {
+        let from = Point::new(x(i), y(value(i)));
+        let to = Point::new(x(i + 1), y(value(i + 1)));
+        Line::new(from, to)
+            .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+            .draw(target)?;
+    }
+    Ok(())
+}
+
+/// The change in percent, with one decimal place.
+fn change(from: u32, to: u32) -> String {
+    let tenths = (to as i64 - from as i64) * 1000 / (from as i64).max(1);
+    let sign = if tenths < 0 { '-' } else { '+' };
+    format!("{sign}{}.{}%", tenths.abs() / 10, tenths.abs() % 10)
 }
 
 /// Draws the big number in the middle.
