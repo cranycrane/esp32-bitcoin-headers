@@ -7,19 +7,26 @@ use esp_idf_svc::sys::{
 };
 use headers_core::{
     is_public, BlockHash, Connection, Event, FilterScanner, MAINNET, MAINNET_CHECKPOINT,
-    MAINNET_FILTER_SEEDS, MAINNET_SEEDS, MAX_FILTERS,
+    MAINNET_FILTER_SEEDS, MAINNET_SEEDS,
 };
 use log::{info, warn};
+use sha2::{Digest, Sha256};
 use std::error::Error;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::hint::black_box;
+use std::net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs};
+use std::os::fd::AsRawFd;
 use std::sync::PoisonError;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const ENABLED: bool = option_env!("FILTERS").is_some();
-/// Nodes to measure.
+/// Nodes to download from at once.
 const NODES: usize = 3;
 /// Ordinary nodes to ask for nodes with filters.
-const HELPERS: usize = 4;
+const HELPERS: usize = 5;
+/// Filters from each node, about 6 MB.
+const COUNT: u32 = 300;
+/// A node that is slower to answer is too far away.
+const LATENCY_MAX: Duration = Duration::from_millis(800);
 /// Size of the imagined wallet.
 const SCRIPTS: u32 = 1000;
 
@@ -39,26 +46,53 @@ pub fn run() {
     }
     addresses.sort_unstable();
     addresses.dedup();
-    // Otherwise the same ones would be measured every time.
-    if !addresses.is_empty() {
-        let middle = random() as usize % addresses.len();
-        addresses.rotate_left(middle);
-    }
     info!("{} different nodes with filters", addresses.len());
+    measure_hashing();
 
-    let (mut tried, mut done) = (0, 0);
-    for address in addresses {
-        if done == NODES {
+    // A node sends at most one TCP window per round trip, so near ones are faster.
+    let mut near: Vec<_> = addresses
+        .into_iter()
+        .filter_map(|a| Some((latency(a)?, a)))
+        .collect();
+    near.sort_unstable();
+    info!("{} of them answer", near.len());
+    let mut good = Vec::new();
+    for (latency, address) in near {
+        if good.len() == NODES {
             break;
         }
-        tried += 1;
-        match measure(address, &mut sync) {
-            Ok(()) => done += 1,
+        info!("{address}: latency {} ms", latency.as_millis());
+        match measure(&[address], &mut sync) {
+            Ok(()) => good.push(address),
             Err(e) => warn!("{address}: {e}"),
         }
     }
-    info!("Done: {done} of {tried} nodes worked. Flash the board without FILTERS to go back.");
+    if good.len() > 1 {
+        if let Err(e) = measure(&good, &mut sync) {
+            warn!("All at once: {e}");
+        }
+    }
+    info!("Done. Flash the board without FILTERS to go back.");
     status::set_state(State::Live);
+}
+
+/// Time of one round trip, or `None` if the node does not answer.
+fn latency(address: Ipv4Addr) -> Option<Duration> {
+    let started = Instant::now();
+    TcpStream::connect_timeout(&(address, MAINNET.port).into(), LATENCY_MAX).ok()?;
+    Some(started.elapsed())
+}
+
+/// Each filter is hashed twice: for the checksum of the message and for its own hash.
+fn measure_hashing() {
+    let data = vec![7u8; 16 * 1024];
+    let started = Instant::now();
+    black_box(Sha256::digest(black_box(&data)));
+    let software = started.elapsed().as_micros();
+    let started = Instant::now();
+    black_box(crate::hardware_sha256(black_box(&data)));
+    let hardware = started.elapsed().as_micros();
+    info!("RESULT SHA-256 of 16 KB: software {software} us, hardware {hardware} us");
 }
 
 fn from_dns(seeds: &[&str]) -> Vec<Ipv4Addr> {
@@ -96,47 +130,89 @@ fn ask(address: Ipv4Addr, sync: &mut Sync) -> Result<Vec<Ipv4Addr>, Box<dyn Erro
     Ok(connection.addresses().to_vec())
 }
 
-fn measure(address: Ipv4Addr, sync: &mut Sync) -> Result<(), Box<dyn Error>> {
-    let mut connection = open(address, sync)?;
-    if !connection.serves_filters() {
-        return Err("does not serve filters".into());
-    }
-    info!("{address}: downloading {MAX_FILTERS} filters");
+struct Download {
+    address: Ipv4Addr,
+    connection: Connection,
+    scanner: FilterScanner<Vec<u64>>,
+    received: u32,
+    last: BlockHash,
+}
+
+/// Downloads the same filters from all the nodes at once.
+fn measure(addresses: &[Ipv4Addr], sync: &mut Sync) -> Result<(), Box<dyn Error>> {
     let scripts: Vec<[u8; 22]> = (0..SCRIPTS).map(made_up_script).collect();
-    let mut scanner = FilterScanner::new(vec![0; scripts.len()]);
-    let (mut bytes, mut matches, mut last) = (0u64, 0, BlockHash::ZERO);
-    let (mut received, mut slowest, mut previous) = (0, 0.0f32, Instant::now());
     let end = MAINNET_CHECKPOINT;
-    let (started, busy) = (Instant::now(), connection.busy());
-    connection.scan_filters(
-        end.height,
-        end.hash,
-        MAX_FILTERS,
-        &scripts,
-        &mut scanner,
-        sync,
-        |f| {
-            bytes += f.len as u64;
-            matches += f.matched as u32;
-            last = f.block;
-            received += 1;
-            slowest = slowest.max(previous.elapsed().as_secs_f32());
-            previous = Instant::now();
-            if received % 250 == 0 {
-                info!("{received} filters, {} KB", bytes / 1000);
+    let mut downloads = Vec::new();
+    for &address in addresses {
+        let mut connection = open(address, sync)?;
+        if !connection.serves_filters() {
+            return Err("does not serve filters".into());
+        }
+        connection.request_filters(end.height, end.hash, COUNT);
+        connection.send(sync)?;
+        downloads.push(Download {
+            address,
+            connection,
+            scanner: FilterScanner::new(vec![0; scripts.len()]),
+            received: 0,
+            last: BlockHash::ZERO,
+        });
+    }
+
+    let (mut bytes, mut matches, mut scanning) = (0u64, 0, Duration::ZERO);
+    let (started, mut busy) = (Instant::now(), Duration::ZERO);
+    let mut active = downloads.len();
+    while active > 0 {
+        let ready = wait_for_data(&downloads)?;
+        if ready.is_empty() {
+            return Err("no data for too long".into());
+        }
+        for i in ready {
+            let d = &mut downloads[i];
+            let mut result = Ok(());
+            let scanner = &mut d.scanner;
+            let before = d.connection.busy();
+            let event = d.connection.step_with(sync, &mut |data| {
+                let started = Instant::now();
+                if result.is_ok() {
+                    result = scanner.feed(data, &scripts);
+                }
+                scanning += started.elapsed();
+            })?;
+            busy += d.connection.busy() - before;
+            if event == Some(Event::Filter) {
+                let filter = result.and_then(|()| d.scanner.finish());
+                let filter = filter.map_err(|e| format!("bad filter: {e:?}"))?;
+                d.scanner.begin();
+                bytes += filter.len as u64;
+                matches += filter.matched as u32;
+                d.last = filter.block;
+                d.received += 1;
+                if d.received == COUNT {
+                    info!(
+                        "{}: finished after {:.1} s",
+                        d.address,
+                        started.elapsed().as_secs_f32()
+                    );
+                    active -= 1;
+                }
+            } else if result.is_err() {
+                return Err("bad filter".into());
             }
-        },
-    )?;
-    if last != end.hash {
+        }
+    }
+    if downloads.iter().any(|d| d.last != end.hash) {
         return Err("sent filters of other blocks".into());
     }
+
     let time = started.elapsed().as_secs_f32();
-    let busy = (connection.busy() - busy).as_secs_f32();
+    let filters = (COUNT as usize * downloads.len()) as f32;
     info!(
-        "RESULT {address}: {bytes} bytes in {time:.1} s = {:.2} Mbit/s, computing {busy:.1} s, \
-         {:.1} ms per filter, longest wait {slowest:.1} s, {matches} false matches",
+        "RESULT {addresses:?}: {bytes} bytes in {time:.1} s = {:.2} Mbit/s, {:.1} ms of computing \
+         per filter, {:.1} of it scanning, {matches} false matches",
         bytes as f32 * 8e-6 / time,
-        busy * 1e3 / MAX_FILTERS as f32,
+        busy.as_secs_f32() * 1e3 / filters,
+        scanning.as_secs_f32() * 1e3 / filters,
     );
     // SAFETY: these functions only read counters; null means the current task.
     let (free, lowest, stack) = unsafe {
@@ -148,6 +224,34 @@ fn measure(address: Ipv4Addr, sync: &mut Sync) -> Result<(), Box<dyn Error>> {
     };
     info!("RESULT free RAM {free}, lowest {lowest}, stack left {stack} bytes");
     Ok(())
+}
+
+/// Indexes of the unfinished downloads that have data, empty after 20 seconds.
+fn wait_for_data(downloads: &[Download]) -> Result<Vec<usize>, std::io::Error> {
+    let active = || (0..downloads.len()).filter(|&i| downloads[i].received < COUNT);
+    let unread: Vec<usize> = active()
+        .filter(|&i| downloads[i].connection.has_unread())
+        .collect();
+    if !unread.is_empty() {
+        return Ok(unread);
+    }
+    let mut sockets: Vec<_> = active()
+        .map(|i| libc::pollfd {
+            fd: downloads[i].connection.stream().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    // SAFETY: the pointer and the length describe a live vector, and the sockets
+    // stay open because `downloads` is borrowed.
+    if unsafe { libc::poll(sockets.as_mut_ptr(), sockets.len() as _, 20_000) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(active()
+        .zip(sockets)
+        .filter(|(_, s)| s.revents != 0)
+        .map(|(i, _)| i)
+        .collect())
 }
 
 /// Looks like a payment to a SegWit address.

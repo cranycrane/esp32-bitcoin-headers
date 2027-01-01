@@ -858,6 +858,7 @@ dependencies = [
  "headers-core",
  "libc",
  "log",
+ "sha2",
  "ssd1306",
 ]
 

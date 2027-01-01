@@ -27,6 +27,7 @@ log = "0.4"
 embedded-svc = "0.29"
 embedded-graphics = "0.8"
 ssd1306 = "0.10"
+sha2 = { version = "0.10", default-features = false }
 # libc 0.2.192 removed `flock`, which esp-idf-sys 0.39.0 needs.
 # Remove this line when a newer esp-idf-sys is out.
 libc = "=0.2.191"

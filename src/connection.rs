@@ -155,6 +155,11 @@ impl Connection {
         self.peer.serves_filters()
     }
 
+    /// See [`Peer::request_filters`].
+    pub fn request_filters(&mut self, last_height: u32, last: BlockHash, count: u32) {
+        self.peer.request_filters(last_height, last, count);
+    }
+
     /// Downloads the filters of `count` blocks, at most [`MAX_FILTERS`], and checks
     /// them for `scripts`. `last` is the last of the blocks. `each` gets the results
     /// in the order of blocks.
@@ -249,7 +254,7 @@ impl Connection {
     }
 
     /// Like [`step`](Self::step), with [`Peer::receive_with`].
-    fn step_with<H: Sha256d, const N: usize>(
+    pub fn step_with<H: Sha256d, const N: usize>(
         &mut self,
         sync: &mut Syncer<H, N>,
         content: &mut dyn FnMut(&[u8]),

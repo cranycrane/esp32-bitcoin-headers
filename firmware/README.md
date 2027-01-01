@@ -128,8 +128,9 @@ in case the current ones are hiding something.
 FILTERS=1 cargo run --release
 ```
 
-Instead of the normal program, this measures how fast the board downloads 1,000 compact block filters
-(about 22 MB) from each of three nodes, and checks them for 1,000 made-up addresses. It is a
+Instead of the normal program, this measures how fast the board downloads 300 compact block filters
+(about 6 MB) from each of the three nearest nodes, then from all three at once, and checks them for
+1,000 made-up addresses. It is a
 preparation for a [wallet without servers](../docs/STATUS.md). Lines with `RESULT` in the log are the
 outcome. A plain `cargo run --release` returns to normal.
 
