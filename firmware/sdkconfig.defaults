@@ -17,6 +17,13 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_LWIP_TCP_WND_DEFAULT=23040
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=18
 
+# Wi-Fi loses packets. By default, only 4 packets that follow a lost one are kept
+# and the rest has to be sent again. Keep all of them (0) and tell the node which
+# one is missing. With 1 % of packets lost and 70 ms to the node, downloads in an
+# emulator were 4 times faster. The TCP window still limits the memory.
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=0
+CONFIG_LWIP_TCP_SACK_OUT=y
+
 # A received packet occupies a buffer until the program reads it. Three nodes with
 # a full window take 48, so the default of 32 would let them block all reception.
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
