@@ -6,8 +6,8 @@ A Bitcoin light client core that verifies the whole proof-of-work history in abo
 is `no_std` and never allocates. It uses no `unsafe`. It processes headers as a stream: a `headers` message is 162 KB long, but it is never
 held in memory.
 
-**Status:** works on the live network from a desktop. The [ESP32 firmware](firmware/README.md)
-verified the whole chain in Espressif's emulator; it has not been measured on a real board yet.
+**Status:** works on the live network, both on a desktop and on an ESP32 with the
+[firmware](firmware/README.md) in this repository.
 
 ## Try it on the live network
 
