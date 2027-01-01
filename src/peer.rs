@@ -16,6 +16,10 @@ const PROTOCOL_VERSION: u32 = 70_016;
 const MIN_PROTOCOL_VERSION: u32 = 70_012;
 /// NODE_NETWORK or NODE_NETWORK_LIMITED: the peer follows the block chain.
 const CHAIN_SERVICES: u64 = 1 | 1 << 10;
+/// NODE_COMPACT_FILTERS
+const FILTER_SERVICE: u64 = 1 << 6;
+/// Most filters that nodes send for one request.
+pub const MAX_FILTERS: u32 = 1000;
 const USER_AGENT: &[u8] = concat!("/headers-core:", env!("CARGO_PKG_VERSION"), "/").as_bytes();
 
 /// Command, length and checksum with the network magic in front.
@@ -69,6 +73,8 @@ pub enum Event {
     TransactionHeld,
     /// The peer does not have the transaction we asked for, or not yet.
     TransactionMissing,
+    /// A filter arrived whole and undamaged; see [`Peer::request_filters`].
+    Filter,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,10 +86,19 @@ enum Kind {
     GetData,
     NotFound,
     Transaction,
+    Filter,
     Headers,
     Addresses,
     /// Anything we do not need. Read and dropped.
     Skip,
+}
+
+/// What a connection is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Headers,
+    Transactions,
+    Filters,
 }
 
 /// Messages waiting to be sent.
@@ -96,6 +111,7 @@ struct Outbox {
     get_addresses: bool,
     announce: bool,
     get_transaction: bool,
+    get_filters: Option<(u32, BlockHash)>,
     pong: Option<[u8; 8]>,
 }
 
@@ -125,8 +141,11 @@ pub struct Peer {
     got_version: bool,
     connected: bool,
     addresses: Sample,
-    /// For transactions instead of headers.
-    for_transactions: bool,
+    role: Role,
+    /// What the node offers.
+    services: u64,
+    /// Filters we asked for and did not get yet.
+    filters_left: u32,
     /// The transaction we send or wait for.
     watched: Option<Txid>,
     /// Does the current message mention it?
@@ -155,7 +174,9 @@ impl Peer {
             got_version: false,
             connected: false,
             addresses: Sample::new(nonce),
-            for_transactions: false,
+            role: Role::Headers,
+            services: 0,
+            filters_left: 0,
             watched: None,
             mentioned: false,
             out: Outbox {
@@ -170,8 +191,36 @@ impl Peer {
     /// second, so use such a connection only for a short time.
     pub fn for_transactions(params: &Params, nonce: u64) -> Peer {
         Peer {
-            for_transactions: true,
+            role: Role::Transactions,
             ..Peer::new(params, nonce)
+        }
+    }
+
+    /// A peer for downloading filters, which ignores headers and blocks. Its
+    /// [`addresses`](Self::addresses) are only of nodes that serve filters, so an
+    /// ordinary node can help to find them.
+    pub fn for_filters(params: &Params, nonce: u64) -> Peer {
+        Peer {
+            role: Role::Filters,
+            ..Peer::new(params, nonce)
+        }
+    }
+
+    /// Does the node serve filters? Known after [`Event::Connected`].
+    pub fn serves_filters(&self) -> bool {
+        self.services & FILTER_SERVICE != 0
+    }
+
+    /// Asks for the filters of `count` blocks, at most [`MAX_FILTERS`], of which
+    /// `last` is the last one. [`Event::Filter`] follows for each, and its content
+    /// goes to the function given to [`receive_with`](Self::receive_with).
+    ///
+    /// The peer closes the connection if it does not serve filters or know the block.
+    pub fn request_filters(&mut self, last_height: u32, last: BlockHash, count: u32) {
+        let count = count.min(MAX_FILTERS).min(last_height + 1);
+        if self.connected && count > 0 {
+            self.out.get_filters = Some((last_height + 1 - count, last));
+            self.filters_left = count;
         }
     }
 
@@ -200,7 +249,7 @@ impl Peer {
     /// does that at random times, every 5 seconds on average, so ask repeatedly.
     pub fn request_transaction(&mut self) {
         self.out.get_transaction =
-            self.connected && self.for_transactions && self.watched.is_some();
+            self.connected && self.role == Role::Transactions && self.watched.is_some();
     }
 
     /// What to send in front of the transaction.
@@ -211,7 +260,7 @@ impl Peer {
     /// Asks the peer for headers after our tip. Happens automatically after the
     /// handshake, after a full `headers` message, and after a block announcement.
     pub fn request_headers(&mut self) {
-        self.out.get_headers = self.connected && !self.for_transactions;
+        self.out.get_headers = self.connected && self.role == Role::Headers;
     }
 
     /// Asks the peer for addresses of other nodes. Call it after
@@ -240,6 +289,18 @@ impl Peer {
         sync: &mut Syncer<H, N>,
         now: Option<u32>,
     ) -> Result<Option<Event>, PeerError> {
+        self.receive_with(data, sync, now, &mut |_| {})
+    }
+
+    /// Like [`receive`](Self::receive), and passes the content of filters on as it
+    /// comes. Its checksum is known only at [`Event::Filter`].
+    pub fn receive_with<H: Sha256d, const N: usize>(
+        &mut self,
+        data: &mut &[u8],
+        sync: &mut Syncer<H, N>,
+        now: Option<u32>,
+        content: &mut dyn FnMut(&[u8]),
+    ) -> Result<Option<Event>, PeerError> {
         loop {
             if self.envelope_len < ENVELOPE {
                 let part = take(data, ENVELOPE - self.envelope_len);
@@ -261,6 +322,8 @@ impl Peer {
             }
             if self.kind == Kind::Headers {
                 sync.feed(part, now).map_err(PeerError::Sync)?;
+            } else if self.kind == Kind::Filter {
+                content(part);
             } else if self.kind == Kind::Addresses {
                 self.read_list(part, ADDRESS, Self::read_address);
             } else if matches!(self.kind, Kind::Inv | Kind::GetData | Kind::NotFound) {
@@ -297,9 +360,10 @@ impl Peer {
             // Before the handshake ends, chain data has no meaning.
             b"inv\0\0\0\0\0\0\0\0\0" if self.connected => Kind::Inv,
             b"getdata\0\0\0\0\0" if self.connected => Kind::GetData,
-            b"notfound\0\0\0\0" if self.for_transactions => Kind::NotFound,
-            b"tx\0\0\0\0\0\0\0\0\0\0" if self.for_transactions => Kind::Transaction,
-            b"headers\0\0\0\0\0" if self.connected && !self.for_transactions => Kind::Headers,
+            b"notfound\0\0\0\0" if self.role == Role::Transactions => Kind::NotFound,
+            b"tx\0\0\0\0\0\0\0\0\0\0" if self.role == Role::Transactions => Kind::Transaction,
+            b"cfilter\0\0\0\0\0" if self.filters_left > 0 => Kind::Filter,
+            b"headers\0\0\0\0\0" if self.connected && self.role == Role::Headers => Kind::Headers,
             b"addr\0\0\0\0\0\0\0\0"
                 if self.left as usize > UNASKED_ADDRESSES * ADDRESS + 1
                     && self.addresses().is_empty() =>
@@ -339,7 +403,7 @@ impl Peer {
         let kind = u32::from_le_bytes([self.small[0], self.small[1], self.small[2], self.small[3]]);
         self.mentioned |= match kind & !WITNESS {
             TRANSACTION => self.watched.is_some_and(|t| t.0 == self.small[4..ITEM]),
-            BLOCK => self.kind == Kind::Inv && !self.for_transactions,
+            BLOCK => self.kind == Kind::Inv && self.role == Role::Headers,
             _ => false,
         };
     }
@@ -351,7 +415,11 @@ impl Peer {
         let mut ip = [0; 16];
         ip.copy_from_slice(&s[12..28]);
         // Other ports could be used to send us to services that are not nodes.
-        if services & CHAIN_SERVICES == 0 || port != self.port {
+        let wanted = match self.role {
+            Role::Filters => FILTER_SERVICE,
+            _ => CHAIN_SERVICES,
+        };
+        if services & wanted == 0 || port != self.port {
             return;
         }
         if let Some(ip) = Ipv6Addr::from(ip).to_ipv4_mapped() {
@@ -386,21 +454,22 @@ impl Peer {
                     return Err(PeerError::Unsuitable);
                 }
                 if !self.got_version {
+                    self.services = u64::from_le_bytes(services);
                     self.got_version = true;
                     self.out.verack = true;
                 }
             }
             Kind::Verack if self.got_version && !self.connected => {
                 self.connected = true;
-                self.out.send_headers = !self.for_transactions;
-                self.out.get_headers = !self.for_transactions;
+                self.out.send_headers = self.role == Role::Headers;
+                self.out.get_headers = self.role == Role::Headers;
                 return Ok(Some(Event::Connected));
             }
             Kind::Ping => {
                 self.out.pong = Some(small.try_into().map_err(|_| PeerError::Malformed)?);
             }
             Kind::Inv if self.mentioned => {
-                if self.for_transactions {
+                if self.role == Role::Transactions {
                     return Ok(Some(Event::TransactionSeen));
                 }
                 self.out.get_headers = true;
@@ -410,6 +479,10 @@ impl Peer {
             // We ask for the form without witness data, whose hash is the ID.
             Kind::Transaction if self.watched == Some(Txid(hash)) => {
                 return Ok(Some(Event::TransactionHeld));
+            }
+            Kind::Filter => {
+                self.filters_left -= 1;
+                return Ok(Some(Event::Filter));
             }
             Kind::Headers => {
                 let summary = sync.finish().map_err(PeerError::Sync)?;
@@ -441,7 +514,7 @@ impl Peer {
             m.put(&[USER_AGENT.len() as u8]);
             m.put(USER_AGENT);
             m.put(&chain.height().to_le_bytes());
-            m.put(&[self.for_transactions as u8]); // should transactions be announced to us?
+            m.put(&[(self.role == Role::Transactions) as u8]); // should transactions be announced to us?
             b"version"
         } else if core::mem::take(&mut self.out.verack) {
             b"verack"
@@ -474,6 +547,11 @@ impl Peer {
             m.put(&TRANSACTION.to_le_bytes());
             m.put(&txid.0);
             b"getdata"
+        } else if let Some((first_height, last)) = self.out.get_filters.take() {
+            m.put(&[0]); // basic filters
+            m.put(&first_height.to_le_bytes());
+            m.put(&last.0);
+            b"getcfilters"
         } else {
             return 0;
         };

@@ -5,6 +5,7 @@
 //! * [`Syncer`] combines the two and handles forks and reorganizations.
 //! * [`Peer`] speaks the Bitcoin P2P protocol over any byte stream.
 //!
+//! * [`FilterScanner`] finds blocks that concern given scripts (BIP 158).
 //! * [`Connection`] runs a peer over a TCP socket (feature `std`).
 //! * [`broadcast`] sends a signed transaction and waits until it spreads (feature `std`).
 //!
@@ -19,6 +20,8 @@ mod broadcast;
 mod chain;
 #[cfg(feature = "std")]
 mod connection;
+#[cfg(feature = "p2p")]
+mod filter;
 mod hash;
 mod header;
 mod params;
@@ -36,7 +39,9 @@ pub use addresses::{is_public, same_network, AddressBook, MAINNET_FIXED_NODES};
 pub use broadcast::{broadcast, Progress};
 pub use chain::{Chain, Checkpoint, HeaderError, LOCATOR_MAX};
 #[cfg(feature = "std")]
-pub use connection::{unix_time, Connection, ConnectionError, MAINNET_SEEDS};
+pub use connection::{unix_time, Connection, ConnectionError, MAINNET_FILTER_SEEDS, MAINNET_SEEDS};
+#[cfg(feature = "p2p")]
+pub use filter::{Filter, FilterError, FilterScanner};
 #[cfg(feature = "soft-sha")]
 pub use hash::SoftSha;
 pub use hash::{BlockHash, Sha256d};
@@ -47,7 +52,7 @@ pub use params::{
 };
 pub use parser::{HeadersParser, ParseError, MAX_HEADERS};
 #[cfg(feature = "p2p")]
-pub use peer::{Event, Peer, PeerError};
+pub use peer::{Event, Peer, PeerError, MAX_FILTERS};
 pub use snapshot::SnapshotError;
 pub use sync::{Reorg, Summary, SyncError, Syncer};
 #[cfg(feature = "p2p")]

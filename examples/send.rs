@@ -73,7 +73,7 @@ fn run() -> Result<()> {
         if !std::ptr::eq(params, &MAINNET) {
             return Err("regtest needs an address, for example 127.0.0.1:18444".into());
         }
-        addresses = common::from_dns();
+        addresses = common::from_dns(&MAINNET_SEEDS);
     }
     // Headers are not needed here, so the starting point does not matter.
     let mut sync: Syncer<SoftSha> = Syncer::new(SoftSha, params, &MAINNET_CHECKPOINT);
