@@ -1,11 +1,13 @@
 //! Bitcoin P2P protocol without I/O: the caller moves bytes between a [`Peer`]
 //! and a socket, so the same code runs on a desktop and on a board.
 use crate::{
+    addresses::{is_public, Sample},
     chain::{Chain, LOCATOR_MAX},
     hash::{BlockHash, Sha256d},
     params::Params,
     sync::{Summary, SyncError, Syncer},
 };
+use core::net::{Ipv4Addr, Ipv6Addr};
 use sha2::{Digest, Sha256};
 
 const PROTOCOL_VERSION: u32 = 70_016;
@@ -19,8 +21,13 @@ const USER_AGENT: &[u8] = concat!("/headers-core:", env!("CARGO_PKG_VERSION"), "
 const ENVELOPE: usize = 24;
 /// Largest message the protocol allows.
 const MAX_PAYLOAD: u32 = 4_000_000;
-/// Enough for the parts of short messages we read.
+/// Enough for the parts of short messages we read, and for one address.
 const SMALL: usize = 40;
+/// Time, services, IPv6 address and port.
+const ADDRESS: usize = 4 + 8 + 16 + 2;
+/// Nodes also pass on single addresses without being asked. Longer messages are
+/// answers to our request.
+const UNASKED_ADDRESSES: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PeerError {
@@ -44,6 +51,8 @@ pub enum Event {
     Connected,
     /// A `headers` message was processed.
     Headers(Summary),
+    /// The peer told us about other nodes; see [`Peer::addresses`].
+    Addresses,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +62,7 @@ enum Kind {
     Ping,
     Inv,
     Headers,
+    Addresses,
     /// Anything we do not need. Read and dropped.
     Skip,
 }
@@ -64,6 +74,7 @@ struct Outbox {
     verack: bool,
     send_headers: bool,
     get_headers: bool,
+    get_addresses: bool,
     pong: Option<[u8; 8]>,
 }
 
@@ -78,6 +89,7 @@ struct Outbox {
 /// is false.
 pub struct Peer {
     magic: [u8; 4],
+    port: u16,
     nonce: u64,
     envelope: [u8; ENVELOPE],
     envelope_len: usize,
@@ -86,9 +98,12 @@ pub struct Peer {
     left: u32,
     small: [u8; SMALL],
     small_len: usize,
+    /// Inside `addr`: is the count already read?
+    counted: bool,
     checksum: Sha256,
     got_version: bool,
     connected: bool,
+    addresses: Sample,
     out: Outbox,
 }
 
@@ -100,6 +115,7 @@ impl Peer {
     pub fn new(params: &Params, nonce: u64) -> Peer {
         Peer {
             magic: params.magic,
+            port: params.port,
             nonce,
             envelope: [0; ENVELOPE],
             envelope_len: 0,
@@ -107,9 +123,11 @@ impl Peer {
             left: 0,
             small: [0; SMALL],
             small_len: 0,
+            counted: false,
             checksum: Sha256::new(),
             got_version: false,
             connected: false,
+            addresses: Sample::new(nonce),
             out: Outbox { version: true, ..Outbox::default() },
         }
     }
@@ -118,6 +136,12 @@ impl Peer {
     /// handshake, after a full `headers` message, and after a block announcement.
     pub fn request_headers(&mut self) {
         self.out.get_headers = self.connected;
+    }
+
+    /// A few random nodes that the peer knows, all on the default port. Only its
+    /// first answer counts, so one peer cannot flood us with addresses.
+    pub fn addresses(&self) -> &[Ipv4Addr] {
+        self.addresses.as_slice()
     }
 
     /// Is the `Syncer` in the middle of a message from this peer?
@@ -154,6 +178,8 @@ impl Peer {
             }
             if self.kind == Kind::Headers {
                 sync.feed(part, now).map_err(PeerError::Sync)?;
+            } else if self.kind == Kind::Addresses {
+                self.read_addresses(part);
             } else {
                 let n = part.len().min(SMALL - self.small_len);
                 self.small[self.small_len..][..n].copy_from_slice(&part[..n]);
@@ -186,11 +212,53 @@ impl Peer {
             // Before the handshake ends, chain data has no meaning.
             b"inv\0\0\0\0\0\0\0\0\0" if self.connected => Kind::Inv,
             b"headers\0\0\0\0\0" if self.connected => Kind::Headers,
+            b"addr\0\0\0\0\0\0\0\0"
+                if self.left as usize > UNASKED_ADDRESSES * ADDRESS + 1 && self.addresses().is_empty() =>
+            {
+                Kind::Addresses
+            }
             _ => Kind::Skip,
         };
         self.small_len = 0;
+        self.counted = false;
         self.checksum = Sha256::new();
         Ok(())
+    }
+
+    /// Reads `addr`: a count and then fixed-size items. The length of the message
+    /// already says where it ends, so the count itself is only skipped.
+    fn read_addresses(&mut self, mut data: &[u8]) {
+        while let [byte, rest @ ..] = data {
+            self.small[self.small_len] = *byte;
+            self.small_len += 1;
+            data = rest;
+            if !self.counted {
+                if self.small[0] != 0xfd || self.small_len == 3 {
+                    self.counted = true;
+                    self.small_len = 0;
+                }
+            } else if self.small_len == ADDRESS {
+                self.small_len = 0;
+                self.read_address();
+            }
+        }
+    }
+
+    fn read_address(&mut self) {
+        let s = &self.small;
+        let services = u32::from_le_bytes([s[4], s[5], s[6], s[7]]) as u64;
+        let port = u16::from_be_bytes([s[28], s[29]]);
+        let mut ip = [0; 16];
+        ip.copy_from_slice(&s[12..28]);
+        // Other ports could be used to send us to services that are not nodes.
+        if services & CHAIN_SERVICES == 0 || port != self.port {
+            return;
+        }
+        if let Some(ip) = Ipv6Addr::from(ip).to_ipv4_mapped() {
+            if is_public(ip.into()) {
+                self.addresses.add(ip);
+            }
+        }
     }
 
     fn close_message<H: Sha256d, const N: usize>(
@@ -225,6 +293,7 @@ impl Peer {
                 self.connected = true;
                 self.out.send_headers = true;
                 self.out.get_headers = true;
+                self.out.get_addresses = true;
                 return Ok(Some(Event::Connected));
             }
             Kind::Ping => {
@@ -243,7 +312,8 @@ impl Peer {
                 self.out.get_headers |= summary.more_available() && summary.added > 0;
                 return Ok(Some(Event::Headers(summary)));
             }
-            Kind::Verack | Kind::Skip => {}
+            Kind::Addresses if !self.addresses().is_empty() => return Ok(Some(Event::Addresses)),
+            Kind::Addresses | Kind::Verack | Kind::Skip => {}
         }
         Ok(None)
     }
@@ -285,6 +355,8 @@ impl Peer {
             }
             m.put(&[0; 32]); // no stop hash: as many as possible
             b"getheaders"
+        } else if core::mem::take(&mut self.out.get_addresses) {
+            b"getaddr"
         } else {
             return 0;
         };

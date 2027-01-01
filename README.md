@@ -89,6 +89,7 @@ The branch with the most work wins.
 - The median time is not checked for the first 10 blocks after a checkpoint, because the older times
   are unknown.
 - A single peer can hide new blocks. Compare several, as the `sync` example does.
+- Only IPv4 nodes on the default port are learned from other peers.
 - Connections use the unencrypted v1 transport.
 
 ## Tests

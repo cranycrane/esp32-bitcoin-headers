@@ -12,6 +12,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod addresses;
 mod chain;
 #[cfg(feature = "std")]
 mod connection;
@@ -25,9 +26,10 @@ mod snapshot;
 mod sync;
 mod u256;
 
+pub use addresses::{is_public, same_network, AddressBook, MAINNET_FIXED_NODES};
 pub use chain::{Chain, Checkpoint, HeaderError, LOCATOR_MAX};
 #[cfg(feature = "std")]
-pub use connection::{is_public, unix_time, Connection, ConnectionError, MAINNET_SEEDS};
+pub use connection::{unix_time, Connection, ConnectionError, MAINNET_SEEDS};
 #[cfg(feature = "soft-sha")]
 pub use hash::SoftSha;
 pub use hash::{BlockHash, Sha256d};

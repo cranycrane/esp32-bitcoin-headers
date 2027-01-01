@@ -9,6 +9,8 @@ pub const RETARGET_INTERVAL: u32 = 2016;
 pub struct Params {
     /// First four bytes of every P2P message.
     pub magic: [u8; 4],
+    /// Default port of nodes.
+    pub port: u16,
     /// Easiest allowed target in `bits` form.
     pub pow_limit_bits: u32,
     /// Intended length of one difficulty epoch in seconds.
@@ -21,6 +23,7 @@ pub struct Params {
 
 pub const MAINNET: Params = Params {
     magic: [0xf9, 0xbe, 0xb4, 0xd9],
+    port: 8333,
     pow_limit_bits: 0x1d00_ffff,
     target_timespan: 14 * 24 * 60 * 60,
     no_retargeting: false,
@@ -47,6 +50,7 @@ pub const MAINNET_CHECKPOINT: Checkpoint = Checkpoint {
 /// Local test network of Bitcoin Core, for trying the P2P layer against a real node.
 pub const REGTEST: Params = Params {
     magic: [0xfa, 0xbf, 0xb5, 0xda],
+    port: 18444,
     pow_limit_bits: 0x207f_ffff,
     target_timespan: 14 * 24 * 60 * 60,
     no_retargeting: true,

@@ -5,6 +5,7 @@ use headers_core::*;
 
 static EASY: Params = Params {
     magic: [0; 4],
+    port: 0,
     pow_limit_bits: 0x1f7f_ffff,
     target_timespan: 14 * 24 * 60 * 60,
     no_retargeting: false,

@@ -11,7 +11,7 @@ use std::{
     boxed::Box,
     fmt,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     vec,
 };
@@ -100,7 +100,7 @@ impl Connection {
         Ok(())
     }
 
-    /// Makes [`next_headers`](Self::next_headers) time out after this moment even if
+    /// Makes [`next_event`](Self::next_event) time out after this moment even if
     /// the peer keeps sending other messages. Checked whenever something arrives.
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
@@ -111,11 +111,29 @@ impl Connection {
         self.busy
     }
 
+    /// Addresses of other nodes learned from this peer, all on the network's
+    /// default port. Filled before [`Event::Addresses`].
+    pub fn addresses(&self) -> &[Ipv4Addr] {
+        self.peer.addresses()
+    }
+
     /// Runs the connection until the next `headers` message is processed.
     pub fn next_headers<H: Sha256d, const N: usize>(
         &mut self,
         sync: &mut Syncer<H, N>,
     ) -> Result<Summary, ConnectionError> {
+        loop {
+            if let Event::Headers(summary) = self.next_event(sync)? {
+                return Ok(summary);
+            }
+        }
+    }
+
+    /// Runs the connection until something happens.
+    pub fn next_event<H: Sha256d, const N: usize>(
+        &mut self,
+        sync: &mut Syncer<H, N>,
+    ) -> Result<Event, ConnectionError> {
         loop {
             let started = Instant::now();
             let mut data = &self.buffer[self.unread.clone()];
@@ -125,10 +143,8 @@ impl Connection {
             let event = event.map_err(ConnectionError::Peer)?;
 
             self.send(sync)?;
-            match event {
-                Some(Event::Headers(summary)) => return Ok(summary),
-                Some(Event::Connected) => continue,
-                None => {}
+            if let Some(event) = event {
+                return Ok(event);
             }
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err(ConnectionError::Timeout);
@@ -149,25 +165,6 @@ impl Connection {
                 return Ok(());
             }
             self.stream.write_all(&out[..n])?;
-        }
-    }
-}
-
-/// Can this be a node on the internet? DNS filters answer queries for blocked
-/// names, including DNS seeds, with a private or unspecified address.
-pub fn is_public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(a) => {
-            !(a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_broadcast()
-                || a.octets()[0] == 0)
-        }
-        IpAddr::V6(a) => {
-            // fc00::/7 is private, fe80::/10 link-local.
-            let first = a.segments()[0];
-            !(a.is_loopback() || a.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
         }
     }
 }

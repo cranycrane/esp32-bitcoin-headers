@@ -88,7 +88,7 @@ fn whole_session_in_any_chunks() {
             [Event::Connected, Event::Headers(added), Event::Headers(Summary::default())],
             "chunk {chunk}"
         );
-        assert_eq!(sent, ["version", "verack", "sendheaders", "getheaders", "pong"]);
+        assert_eq!(sent, ["version", "verack", "sendheaders", "getheaders", "getaddr", "pong"]);
         assert_eq!(sync.chain().height(), 926_039);
         assert!(!peer.is_mid_headers());
     }
@@ -203,4 +203,83 @@ fn order_and_reconnect() {
     let mut second = Peer::new(&MAINNET, 8);
     run(&mut second, &mut sync, &[handshake(), headers].concat(), 1460).unwrap();
     assert_eq!(sync.chain().height(), 926_039);
+}
+
+/// One item of `addr`.
+fn address(ip: [u8; 4], port: u16, services: u64) -> Vec<u8> {
+    let mut a = NOW.to_le_bytes().to_vec();
+    a.extend(services.to_le_bytes());
+    a.extend(std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets());
+    a.extend(port.to_be_bytes());
+    a
+}
+
+fn addr(items: &[Vec<u8>]) -> Vec<u8> {
+    let n = items.len() as u16;
+    let mut p = if n < 0xfd { vec![n as u8] } else { [&[0xfd][..], &n.to_le_bytes()].concat() };
+    p.extend(items.concat());
+    packet("addr", &p)
+}
+
+#[test]
+fn learns_addresses() {
+    let many: Vec<_> = (0..1000u16).map(|i| address([60, i as u8, (i >> 8) as u8, 1], 8333, 9)).collect();
+    for chunk in [1, 29, 30, 31, 1460, 1 << 20] {
+        for n in [12, 252, 253, 1000] {
+            let (mut peer, mut sync) = new();
+            run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
+            let (events, _) = run(&mut peer, &mut sync, &addr(&many[..n]), chunk).unwrap();
+            assert_eq!(events, [Event::Addresses]);
+            let got = peer.addresses().to_vec();
+            assert_eq!(got.len(), 8);
+            for (i, a) in got.iter().enumerate() {
+                let [first, _, _, last] = a.octets();
+                assert_eq!((first, last), (60, 1), "{a}");
+                assert!(got[..i].iter().all(|b| !same_network(*a, *b)));
+            }
+            // A second answer changes nothing.
+            let (events, _) = run(&mut peer, &mut sync, &addr(&many), chunk).unwrap();
+            assert!(events.is_empty());
+            assert_eq!(peer.addresses(), got);
+        }
+    }
+}
+
+#[test]
+fn ignores_useless_addresses() {
+    let good = || address([61, 1, 1, 1], 8333, 1024);
+    let mut items = vec![
+        address([61, 2, 1, 1], 25, 9),
+        address([61, 3, 1, 1], 8333, 8),
+        address([192, 168, 1, 1], 8333, 9),
+        address([61, 1, 2, 2], 8333, 9), // same network as `good`
+    ];
+    items.insert(0, good());
+    let mut v6 = good();
+    v6[12..28].copy_from_slice(&[0x20; 16]);
+    items.extend(vec![v6; 10]);
+    let (mut peer, mut sync) = new();
+    run(&mut peer, &mut sync, &handshake(), 1460).unwrap();
+    // Too short to be an answer, so it must not use up the only chance.
+    assert!(run(&mut peer, &mut sync, &addr(&items[..5]), 99).unwrap().0.is_empty());
+    run(&mut peer, &mut sync, &addr(&items), 99).unwrap();
+    assert_eq!(peer.addresses(), [std::net::Ipv4Addr::new(61, 1, 1, 1)]);
+}
+
+/// Every address has a similar chance, wherever it is in the message.
+#[test]
+fn address_choice_is_even() {
+    let many: Vec<_> = (0..200u8).map(|i| address([60, i, 1, 1], 8333, 9)).collect();
+    let message = [handshake(), addr(&many)].concat();
+    let mut quarters = [0; 4];
+    for seed in 0..2000u64 {
+        let mut sync = new().1;
+        let mut peer = Peer::new(&MAINNET, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        run(&mut peer, &mut sync, &message, 1 << 20).unwrap();
+        for a in peer.addresses() {
+            quarters[a.octets()[1] as usize / 50] += 1;
+        }
+    }
+    // Expected 4000 each.
+    assert!(quarters.iter().all(|q| (3700..4300).contains(q)), "{quarters:?}");
 }
