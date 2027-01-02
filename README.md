@@ -1,132 +1,122 @@
-# esp32-bitcoin-headers
+# The Bitcoin clock that checks for itself
 
-A Bitcoin light client core that verifies the whole proof-of-work history in about 12 KB of state.
+**Most Bitcoin displays show you what a server tells them. This one talks to the Bitcoin network
+directly and verifies the proof of work of every block header it shows, on a chip that costs a few
+dollars.**
 
-`headers-core` is a Rust crate designed for the ESP32 (520 KB of RAM). Without its `std` feature it
-is `no_std` and never allocates. It uses no `unsafe`. It processes headers as a stream: a `headers` message is 162 KB long, but it is never
-held in memory.
+![Four screens of the display: the latest block, the price, a 24-hour chart and a 7-day chart](docs/images/display.png)
 
-**Status:** works on the live network, both on a desktop and on an ESP32 with the
-[firmware](firmware/README.md) in this repository.
+<sub>Rendered by the display code, with sample prices.</sub>
 
-## Try it on the live network
+No account. No API key. No company in the middle that can go offline, change its terms, or show you a
+chain that does not exist. Plug it in and it finds Bitcoin nodes around the world by itself.
 
-From the built-in checkpoint:
+**[Build yours](#build-yours)** · [Try it without hardware](#try-it-without-hardware) ·
+[Use the library](docs/library.md)
+
+## Why you will want one on your desk
+
+- **The truth, not a feed.** It compares three nodes from different networks and follows the chain
+  with the most work. To fool it, somebody would have to do real mining, not just run a fake server.
+- **You will know first.** When a block arrives, the screen blinks, the LED flashes and a buzzer plays
+  two notes. It stays quiet at night.
+- **Everything at a glance.** Block height, time since the last block, countdown to the halving, the
+  next difficulty change, the price in USD and CZK, and charts for a day and a week.
+- **On your phone too.** The board serves its own web page with charts and settings. No app, no
+  cloud.
+- **It gets back to work quickly.** It saves its state, so after a power cut it was back at the newest
+  block in 8 seconds in our test.
+- **Yours to change.** Written in Rust, open source, under the MIT or Apache license.
+
+<img src="docs/images/web-page.png" alt="Web page of the board with the latest block, its hash, the price and a chart" width="320">
+
+<sub>The web page, with sample data.</sub>
+
+## What makes it different
+
+| | Typical block clock | This project |
+|---|---|---|
+| Where blocks come from | a website's API | Bitcoin nodes, directly |
+| Who checks them | nobody, you trust the website | the chip, header by header |
+| If the service shuts down | the clock stops | there is no service to shut down |
+| Invented blocks | shown like any other | rejected without valid proof of work |
+| Account or API key | sometimes | never |
+
+One honest exception: the price is not in the blockchain, so it comes from Coinbase. If that fails, the
+price disappears and the clock goes on.
+
+## Build yours
+
+You need:
+
+- an ESP32 board with 4 MB of flash, the common "ESP32 DevKit"
+- optionally an SSD1306 display, 128 x 64 pixels, with four wires
+- optionally a small buzzer
+
+With the [tools installed](firmware/README.md#preparing-a-mac):
+
+```sh
+git clone https://github.com/cranycrane/esp32-bitcoin-headers
+cd esp32-bitcoin-headers/firmware
+cp src/config.example.rs src/config.rs    # fill in your Wi-Fi
+. $HOME/export-esp.sh
+cargo run --release
+```
+
+The [firmware guide](firmware/README.md) has the wiring and everything else. Connected a wire wrongly?
+The log tells you which one.
+
+## Try it without hardware
+
+One command makes your computer verify the live chain:
 
 ```sh
 cargo run --release --example sync
 ```
 
-The whole history, about 80 MB:
+Add `-- --genesis` to verify the whole history since 2009, about 80 MB of headers.
 
-```sh
-cargo run --release --example sync -- --genesis
-```
+## Send a transaction without a middleman
 
-Stay connected and print new blocks:
-
-```sh
-cargo run --release --example sync -- --watch
-```
-
-The program finds nodes through DNS seeds and connects to them directly on port 8333. It uses no
-API or other server. `--state FILE` saves the state and continues from it next time.
-
-## Send a transaction
+Hand a signed transaction straight to the network:
 
 ```sh
 cargo run --release --example send -- HEX
 ```
 
-Sends a signed transaction directly to Bitcoin nodes, without any server. Nodes never say that they
-rejected a transaction, so the program finds out in two ways:
+It then watches other nodes until one of them has your transaction, which proves that it is spreading.
+Your keys never come near this program: sign wherever you trust, for example on a hardware wallet.
 
-- It asks the nodes that got the transaction to send it back. Those that still do not have it after
-  20 seconds refused it.
-- It waits until the transaction appears in nodes that did not get it from us. That proves that it is
-  spreading, and usually takes 10 to 30 seconds.
+## Small enough to be surprising
 
-`--check` only prints the transaction ID and the amounts.
+An ESP32 has 520 KB of RAM. A single message with headers has 162 KB, and there are almost a million
+headers.
 
-In a program, use `broadcast`.
+- **12 KB** holds the whole verified state, including competing branches of the chain
+- **0 allocations** and no `unsafe` code in the verification core
+- **926,039** real block headers verified from the very first one, in our tests
+- **Tested against Bitcoin Core**, including reorganizations
 
-## Use it as a library
+The core is a separate Rust library that runs on anything from a microcontroller to a server.
+**[See how to use it](docs/library.md)**.
 
-With the standard library, which includes ESP-IDF, use `Connection` as the `sync` example does.
-Elsewhere, `Syncer` holds the chain and `Peer` speaks the P2P protocol. Neither does any I/O, so they
-work with any TCP stack:
+## Good to know
 
-```rust
-use headers_core::*;
+- It is a light client, not a full node. It verifies proof of work, not the transactions inside blocks.
+- The clock with blocks, the price and the node connections runs on a real board. The charts and the web
+  page are new and were tested mostly in an emulator.
+- Sending was tested with Bitcoin Core on a test network. Start with a small amount.
+- The web page has no password, so everybody in your home network can open it.
 
-let mut sync: Syncer<SoftSha> = Syncer::new(SoftSha, &MAINNET, &MAINNET_CHECKPOINT);
-let mut peer = Peer::new(&MAINNET, random_u64());
-let mut out = [0; Peer::SEND_MAX];
+## Where it is going
 
-loop {
-    loop {
-        let n = peer.poll_send(sync.chain(), now, &mut out);
-        if n == 0 { break }
-        socket.write_all(&out[..n])?;
-    }
-    let n = socket.read(&mut buffer)?;    // 0 means the peer closed the connection
-    let mut data = &buffer[..n];
-    while let Some(event) = peer.receive(&mut data, &mut sync, Some(now))? {
-        // Event::Headers(summary): new headers, a reorg, or nothing new
-    }
-}
-```
+Next is a **wallet that asks no server about your money**: the board finds your payments by itself and
+tells nobody which addresses are yours. It already downloads and checks the necessary filters in the
+branch [`filters`](https://github.com/cranycrane/esp32-bitcoin-headers/tree/filters). See the
+[plan](docs/STATUS.md).
 
-On a board, put the `Syncer` in a `static`. Its constructor is `const`, so the state never passes
-through the stack. To use hardware SHA-256, implement the `Sha256d` trait and build with
-`--no-default-features --features p2p`.
-
-| Memory | Bytes on a 32-bit target |
-|---|---|
-| `Syncer`, 144 recent headers (default) | 11,948 |
-| `Syncer`, 64 recent headers | 5,548 |
-| `Peer` | 216 |
-
-The `Syncer` holds two chains, because a side branch has to be kept until it is clear which one has
-more work.
-
-## What is verified
-
-- each header connects to the previous one
-- proof of work, and the difficulty including its change every 2016 blocks
-- time: above the median of the last 11 blocks, at most 2 hours in the future
-- the minimum block version (BIP 34, 65, 66)
-
-The branch with the most work wins.
-
-## Limits
-
-- Headers only. Transactions and block contents are not verified. Before sending, only the structure of
-  a transaction is checked, not its signatures, coins or fee.
-- The nodes that get a transaction from you see your IP address.
-- Mainnet and regtest. Testnet has difficulty exceptions that are not implemented.
-- Forks are followed up to `N - 11` blocks deep, 133 by default. A deeper one gives `UnknownParent`.
-- The median time is not checked for the first 10 blocks after a checkpoint, because the older times
-  are unknown.
-- A single peer can hide new blocks. Compare several, as the `sync` example does.
-- Only IPv4 nodes on the default port are learned from other peers.
-- Connections use the unencrypted v1 transport.
-
-## Tests
-
-```sh
-cargo test
-```
-
-The tests use real mainnet headers, including the first difficulty change in history, and mine their
-own forks on an artificial network. To verify a full copy of the chain offline (about 370 MB to
-download):
-
-```sh
-git clone --depth 1 https://github.com/bitcoincc/headers /tmp/bcc
-python3 tools/json_to_bin.py /tmp/bcc/headers/epoch /tmp/all.bin
-cargo run --release --example verify_file /tmp/all.bin
-```
+**Like the idea? Star the repository, build one, and [tell us](https://github.com/cranycrane/esp32-bitcoin-headers/issues)
+how it went.**
 
 ## License
 
