@@ -3,7 +3,7 @@ name = "headers-firmware"
 version = "0.1.0"
 edition = "2021"
 description = "Bitcoin header client for the ESP32"
-license = "MIT OR Apache-2.0"
+license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
 # Built with the Xtensa toolchain, so it has a workspace of its own.

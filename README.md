@@ -26,7 +26,7 @@ chain that does not exist. Plug it in and it finds Bitcoin nodes around the worl
   cloud.
 - **It gets back to work quickly.** It saves its state, so after a power cut it was back at the newest
   block in 8 seconds in our test.
-- **Yours to change.** Written in Rust, open source, under the MIT or Apache license.
+- **Yours to change.** All the code is here, written in Rust, and free for any noncommercial use.
 
 <img src="docs/images/web-page.png" alt="Web page of the board with the latest block, its hash, the price and a chart" width="320">
 
@@ -120,4 +120,10 @@ how it went.**
 
 ## License
 
-MIT or Apache-2.0, at your option.
+Copyright 2026-2027 Jakub Jeřábek. Licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md).
+
+- You may build, use, change and share it for any noncommercial purpose.
+- When you share it, changed or not, keep the license and the line that names the author.
+- You may not sell it or use it commercially. For that, ask the
+  [author](https://github.com/cranycrane) for a separate license.
