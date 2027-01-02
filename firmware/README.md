@@ -128,9 +128,14 @@ in case the current ones are hiding something.
 FILTERS=1 cargo run --release
 ```
 
-Instead of the normal program, this measures how many packets Wi-Fi loses and how fast the board downloads
-150 compact block filters (about 3 MB) from each of the three nearest nodes, then from all three at once, and checks them for
-1,000 made-up addresses. It is a
+Instead of the normal program, this measures
+
+1. the Wi-Fi alone: when the log asks for it, run the printed command on a computer in the same network
+2. how fast three near nodes send 150 compact block filters (about 3 MB) each, and how long it takes to
+   check them for 1,000 made-up addresses
+3. the same from all three nodes at once
+
+During each download, it pings the router, which shows if Wi-Fi is overloaded. It is a
 preparation for a [wallet without servers](../docs/STATUS.md). Lines with `RESULT` in the log are the
 outcome. A plain `cargo run --release` returns to normal.
 

@@ -4,20 +4,26 @@ use crate::screen::State;
 use crate::{status, Sync, SYNC};
 use esp_idf_svc::ping::{self, EspPing, Reply};
 use esp_idf_svc::sys::{
-    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_random,
-    uxTaskGetStackHighWaterMark, EspError,
+    esp_get_free_heap_size, esp_get_minimum_free_heap_size, esp_log_level_set,
+    esp_log_level_t_ESP_LOG_WARN, esp_random, uxTaskGetStackHighWaterMark,
 };
 use headers_core::{
-    is_public, BlockHash, Connection, Event, FilterScanner, MAINNET, MAINNET_CHECKPOINT,
+    is_public, unix_time, BlockHash, Connection, Event, FilterScanner, MAINNET, MAINNET_CHECKPOINT,
     MAINNET_FILTER_SEEDS, MAINNET_SEEDS,
 };
 use log::{info, warn};
 use sha2::{Digest, Sha256};
 use std::error::Error;
+use std::fmt;
 use std::hint::black_box;
-use std::net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs};
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
-use std::sync::PoisonError;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, PoisonError,
+};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub const ENABLED: bool = option_env!("FILTERS").is_some();
@@ -29,12 +35,30 @@ const HELPERS: usize = 5;
 const COUNT: u32 = 150;
 /// A node that is slower to answer is too far away.
 const LATENCY_MAX: Duration = Duration::from_millis(800);
+/// For the test without the internet.
+const LOCAL_PORT: u16 = 5000;
+const LOCAL_BYTES: usize = 5_000_000;
+const LOCAL_WAIT: Duration = Duration::from_secs(90);
 /// Size of the imagined wallet.
 const SCRIPTS: u32 = 1000;
 
 pub fn run(router: Ipv4Addr) {
-    if let Err(e) = measure_wifi(router) {
-        warn!("Ping failed: {e}");
+    // It logs 10 lines for each ping, and writing them takes time.
+    // SAFETY: the name is a C string that lives forever.
+    unsafe { esp_log_level_set(c"esp_idf_svc::ping".as_ptr(), esp_log_level_t_ESP_LOG_WARN) };
+    // The clock jumps when the time arrives, which would spoil the pings.
+    for _ in 0..20 {
+        if unix_time().is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    info!(
+        "RESULT idle {}",
+        Pings::start(router).finish_after(Duration::from_secs(5))
+    );
+    if let Err(e) = measure_local(router) {
+        warn!("Local download: {e}");
     }
     let mut sync = SYNC.lock().unwrap_or_else(PoisonError::into_inner);
     status::set_state(State::Syncing);
@@ -67,13 +91,13 @@ pub fn run(router: Ipv4Addr) {
             break;
         }
         info!("{address}: latency {} ms", latency.as_millis());
-        match measure(&[address], &mut sync) {
+        match measure(&[address], router, &mut sync) {
             Ok(()) => good.push(address),
             Err(e) => warn!("{address}: {e}"),
         }
     }
     if good.len() > 1 {
-        if let Err(e) = measure(&good, &mut sync) {
+        if let Err(e) = measure(&good, router, &mut sync) {
             warn!("All at once: {e}");
         }
     }
@@ -81,27 +105,147 @@ pub fn run(router: Ipv4Addr) {
     status::set_state(State::Live);
 }
 
-/// Large pings to the router show how many packets Wi-Fi alone loses.
-fn measure_wifi(router: Ipv4Addr) -> Result<(), EspError> {
-    let pings = ping::Configuration {
-        count: 200,
-        interval: Duration::from_millis(50),
-        timeout: Duration::from_millis(500),
-        data_size: 1400,
-        ..Default::default()
-    };
-    let mut slowest = Duration::ZERO;
-    let result = EspPing::default().ping_details(router, &pings, |_, reply| {
-        if let Reply::Success(info) = reply {
-            slowest = slowest.max(info.elapsed_time);
+/// Pings the router in the background. During a download, the answers show if Wi-Fi
+/// is overloaded.
+struct Pings {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<String>>,
+}
+
+impl Pings {
+    fn start(router: Ipv4Addr) -> Pings {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::Builder::new().stack_size(4 * 1024).spawn(move || {
+            // One at a time, so that it can end at any moment.
+            let settings = ping::Configuration {
+                count: 1,
+                interval: Duration::from_millis(10),
+                timeout: Duration::from_millis(1000),
+                data_size: 1000,
+                ..Default::default()
+            };
+            let (mut times, mut lost) = (Vec::new(), 0);
+            while !stopped.load(Ordering::Relaxed) && times.len() < 1000 {
+                let started = Instant::now();
+                let mut answered = None;
+                let result = EspPing::default().ping_details(router, &settings, |_, reply| {
+                    if matches!(reply, Reply::Success(_)) {
+                        answered = Some(started.elapsed().as_millis() as u16);
+                    }
+                });
+                match (result, answered) {
+                    (Ok(_), Some(time)) => times.push(time),
+                    _ => lost += 1,
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            times.sort_unstable();
+            let at = |percent: usize| times.get(times.len() * percent / 100).copied();
+            format!(
+                "pings to the router: {} answered, {lost} lost, ms: median {}, 90% {}, slowest {}",
+                times.len(),
+                at(50).unwrap_or(0),
+                at(90).unwrap_or(0),
+                times.last().unwrap_or(&0),
+            )
+        });
+        Pings {
+            stop,
+            thread: thread.ok(),
         }
-    })?;
+    }
+
+    fn finish(mut self) -> String {
+        self.stop.store(true, Ordering::Relaxed);
+        let result = self.thread.take().and_then(|t| t.join().ok());
+        result.unwrap_or_else(|| "no pings, out of memory".into())
+    }
+
+    fn finish_after(self, time: Duration) -> String {
+        thread::sleep(time);
+        self.finish()
+    }
+}
+
+impl Drop for Pings {
+    /// A failed download must not leave them running.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How long the download waited for data.
+#[derive(Default)]
+struct Waits {
+    short: Duration,
+    /// Longer than any round trip, so probably lost packets.
+    long: Duration,
+    long_count: u32,
+}
+
+impl Waits {
+    fn add(&mut self, time: Duration) {
+        if time > Duration::from_millis(400) {
+            self.long += time;
+            self.long_count += 1;
+        } else {
+            self.short += time;
+        }
+    }
+}
+
+impl fmt::Display for Waits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "waited {:.1} s, and {:.1} s more in {} long waits",
+            self.short.as_secs_f32(),
+            self.long.as_secs_f32(),
+            self.long_count
+        )
+    }
+}
+
+/// Receives data from a computer in the same network, so without the internet.
+fn measure_local(router: Ipv4Addr) -> Result<(), Box<dyn Error>> {
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, LOCAL_PORT))?;
+    listener.set_nonblocking(true)?;
+    let address = status::lock().address.unwrap_or(Ipv4Addr::UNSPECIFIED);
     info!(
-        "RESULT Wi-Fi: {} of {} packets lost on the way to the router and back, slowest {} ms",
-        result.transmitted - result.received,
-        result.transmitted,
-        slowest.as_millis()
+        "Run this on your computer within {} s:",
+        LOCAL_WAIT.as_secs()
     );
+    info!("  head -c {LOCAL_BYTES} /dev/zero | nc {address} {LOCAL_PORT}");
+    let started = Instant::now();
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(_) if started.elapsed() < LOCAL_WAIT => thread::sleep(Duration::from_millis(50)),
+            Err(_) => return Err("nobody connected".into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    let pings = Pings::start(router);
+    let (started, mut waits) = (Instant::now(), Waits::default());
+    let mut buffer = vec![0; 2920];
+    let mut received = 0;
+    while received < LOCAL_BYTES {
+        let before = Instant::now();
+        match stream.read(&mut buffer)? {
+            0 => break,
+            n => received += n,
+        }
+        waits.add(before.elapsed());
+    }
+    let time = started.elapsed().as_secs_f32();
+    let pings = pings.finish();
+    info!(
+        "RESULT local: {received} bytes in {time:.1} s = {:.2} Mbit/s, {waits}",
+        received as f32 * 8e-6 / time
+    );
+    info!("RESULT during it, {pings}");
     Ok(())
 }
 
@@ -168,7 +312,11 @@ struct Download {
 }
 
 /// Downloads the same filters from all the nodes at once.
-fn measure(addresses: &[Ipv4Addr], sync: &mut Sync) -> Result<(), Box<dyn Error>> {
+fn measure(
+    addresses: &[Ipv4Addr],
+    router: Ipv4Addr,
+    sync: &mut Sync,
+) -> Result<(), Box<dyn Error>> {
     let scripts: Vec<[u8; 22]> = (0..SCRIPTS).map(made_up_script).collect();
     let end = MAINNET_CHECKPOINT;
     let mut downloads = Vec::new();
@@ -190,9 +338,13 @@ fn measure(addresses: &[Ipv4Addr], sync: &mut Sync) -> Result<(), Box<dyn Error>
 
     let (mut bytes, mut matches, mut scanning) = (0u64, 0, Duration::ZERO);
     let (started, mut busy) = (Instant::now(), Duration::ZERO);
+    let pings = Pings::start(router);
+    let mut waits = Waits::default();
     let mut active = downloads.len();
     while active > 0 {
+        let before = Instant::now();
         let ready = wait_for_data(&downloads)?;
+        waits.add(before.elapsed());
         if ready.is_empty() {
             return Err("no data for too long".into());
         }
@@ -235,14 +387,16 @@ fn measure(addresses: &[Ipv4Addr], sync: &mut Sync) -> Result<(), Box<dyn Error>
     }
 
     let time = started.elapsed().as_secs_f32();
+    let pings = pings.finish();
     let filters = (COUNT as usize * downloads.len()) as f32;
     info!(
         "RESULT {addresses:?}: {bytes} bytes in {time:.1} s = {:.2} Mbit/s, {:.1} ms of computing \
-         per filter, {:.1} of it scanning, {matches} false matches",
+         per filter, {:.1} of it scanning, {waits}, {matches} false matches",
         bytes as f32 * 8e-6 / time,
         busy.as_secs_f32() * 1e3 / filters,
         scanning.as_secs_f32() * 1e3 / filters,
     );
+    info!("RESULT during it, {pings}");
     // SAFETY: these functions only read counters; null means the current task.
     let (free, lowest, stack) = unsafe {
         (

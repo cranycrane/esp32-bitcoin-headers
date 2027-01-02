@@ -38,13 +38,13 @@ measurement on the board, 45 ms per filter with 1,000 addresses.
 
 | History | Data | Computing | Download at 4 Mbit/s |
 |---|---|---|---|
-| one year | 1.2 GB | 40 min | 40 min |
+| one year | 1.2 GB | 40 min | 40 min, but 7 h at the measured 0.4 Mbit/s |
 | all blocks | about 13 GB | 12 h | 7 h |
 
-The first downloads on the board reached only 0.3 to 0.55 Mbit/s, whatever the distance of the node.
-An emulator with 1 % of packets lost gave the same 0.5 Mbit/s, and 1.9 Mbit/s after a change of
-`sdkconfig.defaults`. That is not confirmed on the board yet. On a computer, the same kind of nodes
-sent 11 to 50 Mbit/s.
+The first downloads on the board reached only 0.3 to 0.55 Mbit/s, whatever the distance of the node,
+while a computer got 11 to 50 Mbit/s from similar nodes. The cause is not known yet. Keeping packets
+that arrive after a lost one helped only in an emulator with 1 % loss, not on the board, where 200
+pings to the router lost nothing. Hashing 16 KB takes 6.4 ms in software and 1.8 ms in hardware.
 
 | Limit | Amount | Reason |
 |---|---|---|
