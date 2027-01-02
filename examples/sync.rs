@@ -173,7 +173,7 @@ fn addresses(o: &Options) -> Result<Vec<SocketAddr>> {
     if !std::ptr::eq(o.params, &MAINNET) {
         return Err("regtest needs an address, for example 127.0.0.1:18444".into());
     }
-    Ok(common::from_dns(&MAINNET_SEEDS))
+    Ok(common::from_dns())
 }
 
 /// Brings the state up to what the peer offers and returns the open connection.

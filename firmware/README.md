@@ -122,17 +122,6 @@ seconds. The log shows how many nodes have announced it. A node that closes the 
 silent for 3 minutes is replaced. After 30 minutes without a block, one node is exchanged for another,
 in case the current ones are hiding something.
 
-## Measuring filters
-
-```sh
-FILTERS=1 cargo run --release
-```
-
-Instead of the normal program, this measures how fast the board downloads 1,000 compact block filters
-(about 22 MB) from each of three nodes, and checks them for 1,000 made-up addresses. It is a
-preparation for a [wallet without servers](../docs/STATUS.md). Lines with `RESULT` in the log are the
-outcome. A plain `cargo run --release` returns to normal.
-
 ## Tuning
 
 The log shows the numbers to optimize: time per hash, headers per second, computing time per header,

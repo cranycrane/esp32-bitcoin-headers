@@ -18,6 +18,8 @@ unused. Before the web page was added, at least 84 KB of RAM stayed free.
 
 ## Next: a wallet without servers
 
+The work on it is in the branch `filters`. This branch stays without it.
+
 The board will follow the owner's coins by itself. It will use compact block filters (BIP 157 and
 158), so no server or node learns the addresses.
 

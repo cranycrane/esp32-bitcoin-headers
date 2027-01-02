@@ -2,8 +2,7 @@
 extern crate std;
 
 use crate::{
-    filter::{Filter, FilterScanner},
-    hash::{BlockHash, Sha256d},
+    hash::Sha256d,
     params::{Params, MAINNET_CHECKPOINT},
     peer::{Event, Peer, PeerError},
     sync::{Summary, Syncer},
@@ -29,15 +28,6 @@ pub const MAINNET_SEEDS: [&str; 7] = [
     "seed.mainnet.achownodes.org",
 ];
 
-/// Names that return only nodes with compact filters, 0x49 being the services that
-/// they must offer. Not all seeds support it.
-pub const MAINNET_FILTER_SEEDS: [&str; 4] = [
-    "x49.seed.bitcoin.sprovoost.nl",
-    "x49.dnsseed.emzy.de",
-    "x49.seed.bitcoin.wiz.biz",
-    "x49.seed.mainnet.achownodes.org",
-];
-
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Two full TCP segments.
 const BUFFER: usize = 2 * 1460;
@@ -48,8 +38,6 @@ pub enum ConnectionError {
     /// No connection or no data in time.
     Timeout,
     Peer(PeerError),
-    /// The peer sent a bad filter, or one we did not ask for.
-    Filter,
     /// The peer closed the connection.
     Closed,
 }
@@ -60,7 +48,6 @@ impl fmt::Display for ConnectionError {
             ConnectionError::Io(e) => e.fmt(f),
             ConnectionError::Timeout => f.write_str("timed out"),
             ConnectionError::Peer(e) => write!(f, "{e:?}"),
-            ConnectionError::Filter => f.write_str("bad filter"),
             ConnectionError::Closed => f.write_str("closed by peer"),
         }
     }
@@ -103,15 +90,6 @@ impl Connection {
         Self::open_peer(address, Peer::for_transactions(params, nonce))
     }
 
-    /// Connects to a node with [`Peer::for_filters`].
-    pub fn open_for_filters(
-        address: SocketAddr,
-        params: &Params,
-        nonce: u64,
-    ) -> Result<Self, ConnectionError> {
-        Self::open_peer(address, Peer::for_filters(params, nonce))
-    }
-
     fn open_peer(address: SocketAddr, peer: Peer) -> Result<Self, ConnectionError> {
         let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
         stream.set_nodelay(true)?;
@@ -148,45 +126,6 @@ impl Connection {
     /// default port. Filled before [`Event::Addresses`].
     pub fn addresses(&self) -> &[Ipv4Addr] {
         self.peer.addresses()
-    }
-
-    /// See [`Peer::serves_filters`].
-    pub fn serves_filters(&self) -> bool {
-        self.peer.serves_filters()
-    }
-
-    /// Downloads the filters of `count` blocks, at most [`MAX_FILTERS`], and checks
-    /// them for `scripts`. `last` is the last of the blocks. `each` gets the results
-    /// in the order of blocks.
-    ///
-    /// The caller has to compare the blocks with a verified chain.
-    ///
-    /// [`MAX_FILTERS`]: crate::MAX_FILTERS
-    #[allow(clippy::too_many_arguments)]
-    pub fn scan_filters<H: Sha256d, const N: usize, S: AsRef<[u8]>, T: AsMut<[u64]>>(
-        &mut self,
-        last_height: u32,
-        last: BlockHash,
-        count: u32,
-        scripts: &[S],
-        scanner: &mut FilterScanner<T>,
-        sync: &mut Syncer<H, N>,
-        mut each: impl FnMut(&Filter),
-    ) -> Result<(), ConnectionError> {
-        self.peer.request_filters(last_height, last, count);
-        for _ in 0..count.min(crate::MAX_FILTERS).min(last_height + 1) {
-            scanner.begin();
-            let mut result = Ok(());
-            let mut content = |data: &[u8]| {
-                if result.is_ok() {
-                    result = scanner.feed(data, scripts);
-                }
-            };
-            while self.step_with(sync, &mut content)? != Some(Event::Filter) {}
-            let filter = result.and_then(|()| scanner.finish());
-            each(&filter.map_err(|_| ConnectionError::Filter)?);
-        }
-        Ok(())
     }
 
     /// See [`Peer::watch`].
@@ -245,15 +184,6 @@ impl Connection {
         &mut self,
         sync: &mut Syncer<H, N>,
     ) -> Result<Option<Event>, ConnectionError> {
-        self.step_with(sync, &mut |_| {})
-    }
-
-    /// Like [`step`](Self::step), with [`Peer::receive_with`].
-    fn step_with<H: Sha256d, const N: usize>(
-        &mut self,
-        sync: &mut Syncer<H, N>,
-        content: &mut dyn FnMut(&[u8]),
-    ) -> Result<Option<Event>, ConnectionError> {
         self.send(sync)?;
         if !self.has_unread() {
             let n = self.stream.read(&mut self.buffer)?;
@@ -264,9 +194,7 @@ impl Connection {
         }
         let started = Instant::now();
         let mut data = &self.buffer[self.unread.clone()];
-        let event = self
-            .peer
-            .receive_with(&mut data, sync, unix_time(), content);
+        let event = self.peer.receive(&mut data, sync, unix_time());
         self.unread.start = self.unread.end - data.len();
         self.busy += started.elapsed();
         let event = event.map_err(ConnectionError::Peer)?;

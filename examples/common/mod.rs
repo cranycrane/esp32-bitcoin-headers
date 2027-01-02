@@ -1,12 +1,12 @@
 //! Shared by the examples.
-use headers_core::is_public;
+use headers_core::{is_public, MAINNET_SEEDS};
 use std::net::{SocketAddr, ToSocketAddrs};
 
 /// Asks the DNS seeds for mainnet nodes.
-pub fn from_dns(seeds: &[&str]) -> Vec<SocketAddr> {
+pub fn from_dns() -> Vec<SocketAddr> {
     let mut lists: Vec<Vec<SocketAddr>> = Vec::new();
-    for seed in seeds {
-        match (*seed, 8333).to_socket_addrs() {
+    for seed in MAINNET_SEEDS {
+        match (seed, 8333).to_socket_addrs() {
             Ok(found) => lists.push(found.collect()),
             Err(e) => println!("{seed}: {e}"),
         }

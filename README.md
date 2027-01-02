@@ -50,18 +50,6 @@ rejected a transaction, so the program finds out in two ways:
 
 In a program, use `broadcast`.
 
-## Compact block filters
-
-`FilterScanner` reads filters by BIP 158 and tells which blocks concern given scripts. Nothing about the
-scripts leaves the program. `Connection::scan_filters` downloads the filters from a node (BIP 157). To
-measure how fast nodes send them:
-
-```sh
-cargo run --release --example filters
-```
-
-It is the first step to a [wallet without servers](docs/STATUS.md).
-
 ## Use it as a library
 
 With the standard library, which includes ESP-IDF, use `Connection` as the `sync` example does.

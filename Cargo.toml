@@ -37,10 +37,6 @@ name = "sync"
 required-features = ["soft-sha", "std"]
 
 [[example]]
-name = "filters"
-required-features = ["soft-sha", "std"]
-
-[[example]]
 name = "send"
 required-features = ["soft-sha", "std"]
 
@@ -62,10 +58,6 @@ required-features = ["std"]
 
 [[test]]
 name = "transaction"
-required-features = ["soft-sha", "std"]
-
-[[test]]
-name = "filters"
 required-features = ["soft-sha", "std"]
 
 [lints.clippy]
