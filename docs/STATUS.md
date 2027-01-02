@@ -38,13 +38,22 @@ measurement on the board, 45 ms per filter with 1,000 addresses.
 
 | History | Data | Computing | Download at 4 Mbit/s |
 |---|---|---|---|
-| one year | 1.2 GB | 40 min | 40 min, but 7 h at the measured 0.4 Mbit/s |
+| one year | 1.2 GB | 40 min | 40 min |
 | all blocks | about 13 GB | 12 h | 7 h |
 
-The first downloads on the board reached only 0.3 to 0.55 Mbit/s, whatever the distance of the node,
-while a computer got 11 to 50 Mbit/s from similar nodes. The cause is not known yet. Keeping packets
-that arrive after a lost one helped only in an emulator with 1 % loss, not on the board, where 200
-pings to the router lost nothing. Hashing 16 KB takes 6.4 ms in software and 1.8 ms in hardware.
+Measured on the board on 2 January 2027:
+
+| Source | Speed | Ping to the router meanwhile |
+|---|---|---|
+| computer in the same network | 6.4 Mbit/s | 22 ms |
+| one node | 0.24 to 0.55 Mbit/s | about 250 ms |
+| three nodes at once | 1.17 Mbit/s | 262 ms |
+
+Three nodes at once would send a year of filters in about 2.5 hours. It is not known why the router
+answers so slowly during downloads from the internet. With three nodes, free RAM fell to 13 KB, which
+is too little. The pings took a part of it, and keeping all packets after a lost one (see
+`sdkconfig.defaults`) may have too. That change did not make downloads on the board faster, so
+consider taking it back. Hashing 16 KB takes 6.4 ms in software and 1.8 ms in hardware.
 
 | Limit | Amount | Reason |
 |---|---|---|
